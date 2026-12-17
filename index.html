@@ -141,9 +141,9 @@ td.l{text-align:left}
 
 /* encabezado: obra + cuarto */
 .who{display:flex;flex-direction:column;align-items:flex-start;min-width:0}
-.obra{display:flex;align-items:center;gap:3px;border:0;background:transparent;color:#b9b3a8;font-size:11.5px;font-weight:600;padding:0 9px;line-height:1.2}
-.obra svg{width:13px;height:13px}
-.obra:hover{color:#fff}
+button.obra{display:flex;align-items:center;gap:3px;border:0;background:transparent;color:#b9b3a8;font-size:11.5px;font-weight:600;padding:0 9px;line-height:1.2}
+button.obra svg{width:13px;height:13px}
+button.obra:hover{color:#fff}
 .who #pname{padding:2px 9px 4px;font-size:16px}
 .cnt{background:var(--mare);color:var(--ink);border-radius:999px;font-size:11px;padding:1px 7px;min-width:20px;text-align:center}
 
@@ -1107,6 +1107,7 @@ function clampOps(P){
     o.w = Math.max(0.3, Math.min(o.w, len - 0.1));
     o.pos = Math.max(o.w / 2 + 0.05, Math.min(o.pos, len - o.w / 2 - 0.05));
     if (o.h > P.H - 0.05) o.h = P.H - 0.05;
+    if ((o.sill || 0) + o.h > P.H - 0.02) o.h = Math.max(0.2, Math.round((P.H - 0.02 - (o.sill || 0)) * 100) / 100); /* una ventana no pasa del techo */
   });
   while (P.walls.length < n) P.walls.push(null);
   P.walls.length = n;
@@ -1150,6 +1151,16 @@ function placeFurn(P, k, wallIdx){
     var tries = 0; while (!furnFree(P, f) && tries < 12){ f.x += e.ux * 0.35 * (tries % 2 ? -1 : 1) * Math.ceil(tries / 2 + 0.5); f.y += e.uy * 0.35 * (tries % 2 ? -1 : 1) * Math.ceil(tries / 2 + 0.5); tries++; }
   }
   return f;
+}
+/* Mueble a la medida que quedó fuera del cuarto (al rehacer la planta o unir escaneos el contorno se mueve):
+   se vuelve a poner en su muro, a la misma altura del muro y mirando hacia adentro. Lo que ya está adentro no se toca. */
+function reseatMod(P, f){
+  if (f.k !== 'mod' || typeof f.wall !== 'number' || f.wall < 0 || f.wall >= P.pts.length || !P.closed) return false;
+  if (pip({x: f.x, y: f.y}, P.pts) && furnCorners(f).every(function(c){ return pip(c, P.pts); })) return false;
+  var e = edgeInfo(P.pts, f.wall), it = furnOf(f), hw = Math.min(it.w, e.len) / 2;
+  var t = Math.max(hw, Math.min(e.len - hw, (f.x - e.a.x) * e.ux + (f.y - e.a.y) * e.uy));
+  f.r = Math.atan2(e.nx, e.ny); f.x = e.a.x + e.ux * t + e.nx * (it.d / 2 + 0.02); f.y = e.a.y + e.uy * t + e.ny * (it.d / 2 + 0.02);
+  return true;
 }
 function snapFurn(P, f){ // imán: si queda a menos de 15 cm de un muro, se pega y mira hacia adentro
   if (!WALLY[f.k] || !P.closed) return false;
@@ -1228,6 +1239,53 @@ function furnUid(f){ if (!f.uid) f.uid = 'f' + Math.random().toString(36).slice(
 function modKey(f){ return f.uid || ('m' + (f.mt || '') + '@' + f.wall + '@' + Math.round((f.w || 0) * 100)); } /* clave del mueble que NO escribe nada en él (el panel guarda sus muebles con su propia llave) */
 function divSeg(f){ var ux = Math.cos(f.r || 0), uy = -Math.sin(f.r || 0), L = f.w || 1; return {ux: ux, uy: uy, nx: -uy, ny: ux, L: L, d: f.d || 0.09, a: {x: f.x - ux * L / 2, y: f.y - uy * L / 2}, b: {x: f.x + ux * L / 2, y: f.y + uy * L / 2}}; }
 function faceSegs(len, cuts){ cuts.sort(function(a, b){ return a[0] - b[0]; }); var S0 = [], cur = 0; cuts.forEach(function(c){ if (c[0] - cur > 0.12) S0.push([cur, c[0]]); cur = Math.max(cur, c[1]); }); if (len - cur > 0.12) S0.push([cur, len]); return S0.length ? S0 : [[0, len]]; }
+/* ---------- techo inclinado: alto del techo en cada punto de la planta (P.slope = {a, b, c}: h = a + b·x + c·y) ---------- */
+function hAt(P, x, y){ var s = P.slope; return s ? Math.round((s.a + s.b * x + s.c * y) * 1000) / 1000 : P.H; }
+function wallHs(P, i){ var e = edgeInfo(P.pts, i); return [hAt(P, e.a.x, e.a.y), hAt(P, e.b.x, e.b.y)]; }
+function wallHTxt(P, i){ var h = wallHs(P, i); return Math.abs(h[0] - h[1]) >= 0.02 ? Math.min(h[0], h[1]).toFixed(2) + ' a ' + Math.max(h[0], h[1]).toFixed(2) : Number(P.H).toFixed(2); } /* alto del muro para mostrar: "2.45 a 2.65" si el techo está inclinado */
+function slopeRange(P){ if (!P.slope) return null; var hs = P.pts.map(function(p){ return hAt(P, p.x, p.y); }); return {lo: Math.min.apply(null, hs), hi: Math.max.apply(null, hs)}; }
+/* inclinación a mano: alto "hi" en el muro wi y "lo" en el punto más lejano de la planta */
+function slopeFromWall(P, wi, hi, lo){
+  var e = edgeInfo(P.pts, wi), far = 0; P.pts.forEach(function(p){ far = Math.max(far, (p.x - e.a.x) * e.nx + (p.y - e.a.y) * e.ny); });
+  if (!(far > 0.3) || Math.abs(hi - lo) < 0.02){ delete P.slope; P.H = Math.round(Math.max(hi, lo) * 100) / 100; return; }
+  var g = (lo - hi) / far; P.slope = {a: hi - g * (e.a.x * e.nx + e.a.y * e.ny), b: g * e.nx, c: g * e.ny};
+  P.H = Math.round((hi + lo) / 2 * 100) / 100;
+}
+/* muro decorativo: franja al centro (P.wcen[i] = ancho), medida desde el eje real del muro */
+function wallCenCuts(P, i){ var c = (P.wcen || {})[i], e = edgeInfo(P.pts, i); if (!(c > 0.3) || c > e.len - 0.3) return []; return [[e.len / 2 - c / 2, e.len / 2 - c / 2], [e.len / 2 + c / 2, e.len / 2 + c / 2]]; }
+/* muro decorativo completo (como en la cotización): franja al centro (placa tipo mármol) y lambrín a los lados, ceja de tablaroca arriba y 2 arbotantes.
+   o = {cen: ancho del centro, cenMat, sideMat, ceja: true/false, arb: cuántos (0 o 2)}. Quitar: decoWall(P, i, null) */
+function decoWall(P, i, o){
+  P.wcen = Object.assign({}, P.wcen || {}); P.wceja = Object.assign({}, P.wceja || {}); P.faceMat = Object.assign({}, P.faceMat || {});
+  Object.keys(P.faceMat).forEach(function(k){ if (k.indexOf('p' + i + '.') === 0) delete P.faceMat[k]; });
+  P.arb = (P.arb || []).filter(function(a){ return a.wall !== i; });
+  if (!o){ delete P.wcen[i]; delete P.wceja[i]; return; }
+  var e = edgeInfo(P.pts, i), cen = Math.min(o.cen || 2.44, e.len - 0.4); P.wcen[i] = Math.round(cen * 100) / 100;
+  P.walls[i] = o.sideMat || 'wpc_nogal';
+  wallFaces(P).forEach(function(f){ if (f.kind === 'p' && f.i === i && f.split && f.t0 < e.len / 2 && f.t1 > e.len / 2) P.faceMat[f.key] = o.cenMat || 'pvc_marmol'; });
+  if (o.ceja) P.wceja[i] = {d: 0.12, h: 0.15}; else delete P.wceja[i];
+  var side = (e.len - cen) / 2; if (o.arb && side > 0.35) [side / 2, e.len - side / 2].forEach(function(t){ P.arb.push({wall: i, pos: Math.round(t * 100) / 100, h: 1.9}); });
+}
+/* ¿qué punta del muro queda a la derecha de quien lo ve desde adentro del cuarto? (planta vista desde arriba, y hacia abajo) */
+function wallRightIsB(P, i){ var e = edgeInfo(P.pts, i); return e.ux * e.ny - e.uy * e.nx > 0; }
+/* contacto del muro decorativo: el actual se cancela con tapa ciega (queda bajo la placa) y se pone uno nuevo en la franja de lambrín de la derecha, hacia la orilla.
+   on = false lo regresa como estaba (el actual vuelve a ser contacto y se quita el nuevo) */
+function decoContacto(P, i, on){
+  var E = (P.elec || []).slice(), e = edgeInfo(P.pts, i);
+  E = E.filter(function(p){ return !(p.wall === i && p.k === 'con' && p.reub); });
+  E.forEach(function(p){ if (p.wall === i && p.k === 'ciega'){ p.k = 'con'; delete p.nota; } });
+  if (on){
+    var D = decoOf(P, i), side = D ? (e.len - D.cen) / 2 : e.len / 3, rb = wallRightIsB(P, i), t = rb ? e.len - Math.min(0.3, side / 3) : Math.min(0.3, side / 3);
+    var old = E.filter(function(p){ return p.wall === i && p.k === 'con'; }).sort(function(a, b){ return Math.abs(a.pos - e.len / 2) - Math.abs(b.pos - e.len / 2); })[0];
+    if (old){ old.k = 'ciega'; old.nota = 'actual: tapa ciega, queda bajo la placa'; } else E.push({k: 'ciega', wall: i, pos: Math.round(e.len / 2 * 100) / 100, h: 0.3, nota: 'actual: muévelo a donde está de verdad'});
+    E = E.filter(function(p){ return !(p.k === 'apa' && (p.circ || []).join() === 'arb'); }); // apagador de los arbotantes: al centro de la franja derecha, a 1.20
+    if ((P.arb || []).some(function(a){ return a.wall === i; })) E.push({k: 'apa', wall: i, pos: Math.round((rb ? e.len - side / 2 : side / 2) * 100) / 100, h: 1.2, circ: ['arb']});
+    E.push({k: 'con', wall: i, pos: Math.round(t * 100) / 100, h: 0.4, reub: 1, nota: 'nuevo, en el lambrín de la derecha'});
+  }
+  P.elec = E;
+}
+function decoReub(P, i){ return (P.elec || []).some(function(p){ return p.wall === i && p.k === 'con' && p.reub; }); }
+function decoOf(P, i){ var c = (P.wcen || {})[i]; return c ? {cen: c, ceja: !!(P.wceja || {})[i], arb: (P.arb || []).filter(function(a){ return a.wall === i; }).length} : null; }
 function wallFaces(P, all){
   var n = P.pts.length, F = [], LET = 'abcdefghij', num = n;
   if (!P.closed || n < 3) return F;
@@ -1238,12 +1296,14 @@ function wallFaces(P, all){
     var e = edgeInfo(P.pts, i), cuts = [];
     DV.forEach(function(f){ var D = divSeg(f); if (Math.abs(D.ux * e.ux + D.uy * e.uy) > 0.5) return; // solo divisiones que llegan de frente al muro
       [D.a, D.b].forEach(function(E){ var t = (E.x - e.a.x) * e.ux + (E.y - e.a.y) * e.uy, dn = (E.x - e.a.x) * e.nx + (E.y - e.a.y) * e.ny; if (t > 0.05 && t < e.len - 0.05 && dn > -0.2 && dn < D.d / 2 + 0.2) cuts.push([t - D.d / 2, t + D.d / 2]); }); });
+    cuts = cuts.concat(wallCenCuts(P, i));
     var SG = faceSegs(e.len, cuts), split = SG.length > 1;
     SG.forEach(function(s, k){
+      var h0 = hAt(P, e.a.x + e.ux * s[0], e.a.y + e.uy * s[0]), h1 = hAt(P, e.a.x + e.ux * s[1], e.a.y + e.uy * s[1]), hm = (h0 + h1) / 2;
       var key = split ? 'p' + i + '.' + k : 'p' + i, od = 0, len = s[1] - s[0], mx = e.a.x + e.ux * (s[0] + s[1]) / 2 + e.nx * 0.2, my = e.a.y + e.uy * (s[0] + s[1]) / 2 + e.ny * 0.2;
       P.ops.forEach(function(o){ if (o.wall === i && o.pos >= s[0] - 0.01 && o.pos <= s[1] + 0.01) od += o.w * o.h; });
-      var off = offZone(mx, my), gross = len * P.H;
-      F.push({key: key, kind: 'p', i: i, k: k, t0: s[0], t1: s[1], len: len, h: P.H, gross: gross, open: od, net: off ? 0 : Math.max(0, gross - od), off: off, split: split,
+      var off = offZone(mx, my), gross = len * hm;
+      F.push({key: key, kind: 'p', i: i, k: k, t0: s[0], t1: s[1], len: len, h: hm, h0: h0, h1: h1, gross: gross, open: od, net: off ? 0 : Math.max(0, gross - od), off: off, split: split,
         label: 'M' + (i + 1) + (split ? LET[k] || k : ''), mat: (split && FM[key]) || P.walls[i] || 'pared_blanco'});
     });
   }
@@ -1378,7 +1438,7 @@ function quantities(P){
   q.area = polyArea(P.pts); q.perim = perim(P.pts);
   q.areaOff = zoneList(P).reduce(function(a, z){ return a + (z.off ? z.area : 0); }, 0);
   for (var i = 0; i < n; i++){
-    var e = edgeInfo(P.pts, i), gross = e.len * P.H, od = 0, zo = P.zones ? zoneOfPoint(P, {x: e.mx, y: e.my}) : null;
+    var e = edgeInfo(P.pts, i), hw = wallHs(P, i), gross = e.len * (hw[0] + hw[1]) / 2, od = 0, zo = P.zones ? zoneOfPoint(P, {x: e.mx, y: e.my}) : null;
     P.ops.forEach(function(o){ if (o.wall === i) od += o.w * o.h; });
     q.opsArea += od;
     q.walls.push({i: i, len: e.len, gross: gross, open: od, net: zo && zo.off ? 0 : gross - od, off: !!(zo && zo.off), mat: P.walls[i] || 'pared_blanco'});
@@ -1479,6 +1539,17 @@ function materials(P){
     if (f.k === 'ceja') paintM2 += (2 * (f.h || it.h) + it.d) * it.w;
     if (f.k === 'muro' && !f.demo) muroPasos(f).forEach(function(p){ paintM2 += ((p.a1 - p.a0) + 2 * p.h) * it.d; }); /* boquilla del paso: mochetas y fondo de la ceja */
   });
+  // ceja de tablaroca arriba del muro decorativo: bastidor metálico, tablaroca, esquinero, primer y pintura
+  Object.keys(P.wceja || {}).forEach(function(k){ var cj = P.wceja[k]; if (!cj || +k >= P.pts.length) return; var L = edgeInfo(P.pts, +k).len, d = cj.d || 0.2, h = cj.h || 0.25, m2 = L * (h + d) + 2 * h * d;
+    row('Ceja de tablaroca', 'Ceja M' + (+k + 1) + ': tablaroca 1.22 × 2.44', ceilQ(m2 * 1.15 / SHEET), 'hojas', fmt0(L) + ' ml, ' + Math.round(d * 100) + ' cm de fondo × ' + Math.round(h * 100) + ' cm de alto');
+    row('Ceja de tablaroca', 'Ceja M' + (+k + 1) + ': canal y poste metálico 3.05 m', ceilQ((3 * L + Math.ceil(L / 0.61) * (h + d)) * 1.05 / STOCK), 'piezas', 'bastidor: canal al techo, al muro y abajo, poste cada 61 cm');
+    row('Ceja de tablaroca', 'Ceja M' + (+k + 1) + ': esquinero 3.05 m', ceilQ(L * 1.05 / STOCK), 'piezas', 'arista de abajo');
+    paintM2 += m2; });
+  // moldura de yeso del techo y franja perimetral (alcance opcional de la cotización)
+  var MO = P.mold || {}, moldMl = MO.ml || per;
+  if (MO.acc === 'retirar') row('Moldura y techo', 'Retirar moldura de yeso y resanar muro y techo', +moldMl.toFixed(1), 'ml', 'pasta, lija y sellador en la franja donde estaba');
+  else if (MO.acc === 'pintar') row('Moldura y techo', 'Lijar, sellar y pintar moldura de yeso', +moldMl.toFixed(1), 'ml', 'se queda en su lugar');
+  if (MO.acc && MO.franja){ var fr2 = Math.min(moldMl * MO.franja, polyArea(P.pts)); row('Moldura y techo', 'Franja perimetral del techo: primer y 2 manos de pintura blanca', +fr2.toFixed(1), 'm²', fmt0(moldMl) + ' ml × ' + MO.franja + ' m de ancho'); paintM2 += fr2; }
   var wpcM2 = 0, microM2 = 0;
   var cuadM2 = 0, demoM2 = 0;
   (q.faces || []).forEach(function(w){ if (!faceEnObra(P, w, K)) return; /* muro que no se toca o quedó en No: no lleva material */
@@ -1506,6 +1577,7 @@ function materials(P){
   if (ledMl > 0.1) row('Iluminación', 'Tira LED ' + ((typeof LED_COLS !== 'undefined' && (LED_COLS.filter(function(c){ return c[0] === (cs.ledCol || 'calido'); })[0] || [])[1]) || '').toLowerCase() + (cs.ledCol === 'rgb' ? ' con controlador' : ''), ceilQ(ledMl * 1.05), 'ml', fmt0(ledMl) + ' ml + 5%');
   var pl = profLen(P); if (pl > 0.1) row('Iluminación', 'Perfil LED de aluminio empotrado con difusor', ceilQ(pl * 1.05), 'ml', fmt0(pl) + ' ml');
   var wl = 0; (P.wled || []).forEach(function(k, i){ if (!k || i >= P.pts.length) return; var e = edgeInfo(P.pts, i); wl += k === 'h' ? e.len : Math.max(1, Math.floor(e.len / 0.8)) * (P.H - 0.2); }); if (wl > 0.1) row('Iluminación', 'Perfil LED en muros', ceilQ(wl * 1.05), 'ml');
+  var nar = arbOf(P).length; if (nar) row('Iluminación', 'Arbotante de muro, luz cálida arriba y abajo', nar, 'pzas', 'con su apagador; caja chalupa y manguera corrugada ranurada en el muro');
   if (cs.stars) row('Plafón', 'Cielo estrellado de fibra óptica', +(polyArea(ceilZone(P))).toFixed(1), 'm²', 'con generador de luz');
   if (cs.spk) row('Plafón', 'Bocina empotrable de plafón' + (cs.spkAt === 'cajillo' && cs.type === 'cajillo' ? ' (en el cajillo)' : ''), cs.spk, 'pzas', 'con amplificador');
   var pi = partInfo(P); if (pi) row('Plafón', 'Plafón parcial (cierre vertical)', +pi.cut.reduce(function(a, s){ return a + Math.hypot(s[1].x - s[0].x, s[1].y - s[0].y); }, 0).toFixed(1), 'ml', 'plafón ' + fmt0(polyArea(pi.A)) + ' m², losa a la vista ' + fmt0(polyArea(pi.B)) + ' m²');
@@ -1659,8 +1731,19 @@ function placeOpenings(P, list, toPlan, floorY, notes){
     for (i = 0; i < n; i++){ e = edgeInfo(P.pts, i); var t = (q.x - e.a.x) * e.ux + (q.y - e.a.y) * e.uy; d = Math.abs((q.x - e.a.x) * e.nx + (q.y - e.a.y) * e.ny); if (t > -0.2 && t < e.len + 0.2 && d < bd){ bd = d; best = i; pos = t; } }
     if (best < 0 || bd > 0.5){ notes.skipped++; return; }
     var win = o.kind === 'window', sill = Math.max(0, (o.cy - o.h / 2) - floorY);
-    P.ops.push({wall: best, pos: Math.round(pos * 100) / 100, w: Math.round(o.w * 100) / 100, h: Math.round(o.h * 100) / 100, sill: win ? Math.max(0.3, Math.round(sill * 100) / 100) : 0, type: win ? 'ventana' : 'puerta'}); notes.ops++;
+    var op = {wall: best, pos: Math.round(pos * 100) / 100, w: Math.round(o.w * 100) / 100, h: Math.round(o.h * 100) / 100, sill: win ? Math.max(0.3, Math.round(sill * 100) / 100) : 0, type: win ? 'ventana' : 'puerta'};
+    if (o.kind === 'opening') op.vano = 1; // paso sin hoja (RoomPlan "opening"): solo el marco, lo de atrás no se escanea
+    P.ops.push(op); notes.ops++;
   });
+}
+/* escaneo rápido: cada muro trae su alto. Si el muro más bajo y el de enfrente difieren 8 cm o más, el techo está inclinado */
+function quickSlope(P, walls, toPlan){
+  var W = (walls || []).filter(function(w){ return w.h > 1.8 && w.len > 1.2; }); if (W.length < 2) return;
+  var lo = W.reduce(function(a, w){ return w.h < a.h ? w : a; }), hi = Math.max.apply(null, W.map(function(w){ return w.h; })); if (hi - lo.h < 0.08 || hi - lo.h > 1.5) return;
+  var c = toPlan(lo.cx, lo.cz), bi = -1, bd = 1e9; for (var i = 0; i < P.pts.length; i++){ var e = edgeInfo(P.pts, i), d = Math.hypot(e.mx - c.x, e.my - c.y); if (d < bd){ bd = d; bi = i; } } if (bi < 0 || bd > 0.6) return;
+  var e0 = edgeInfo(P.pts, bi), opp = W.filter(function(w){ var q = toPlan(w.cx, w.cz); return (q.x - e0.mx) * e0.nx + (q.y - e0.my) * e0.ny > 1.0 && Math.abs(Math.abs(w.dx * lo.dx + w.dz * lo.dz) - 1) < 0.1; });
+  if (!opp.length || Math.max.apply(null, opp.map(function(w){ return w.h; })) - lo.h < 0.08) return; // el de enfrente no es más alto: es un muro tapado, no un techo inclinado
+  slopeFromWall(P, bi, Math.round(lo.h * 100) / 100, Math.round(hi * 100) / 100);
 }
 function roomFromScan(J){
   if (!J || J.format !== 'clcscan' || !J.walls || !J.walls.length) return null;
@@ -1679,6 +1762,7 @@ function roomFromScan(J){
   function toPlan(x, z){ return {x: x * c - z * s - m.ox, y: x * s + z * c - m.oy}; }
   var P = newProject(); P.pts = fp.map(function(p){ return {x: p.x, y: p.y}; }); P.closed = true; P.walls = P.pts.map(function(){ return null; });
   var H = 0; J.walls.forEach(function(w){ H = Math.max(H, w.h || 0); }); P.H = Math.max(2.2, Math.min(5, Math.round((H || J.height || 2.6) * 100) / 100));
+  quickSlope(P, J.walls, toPlan);
   var floorY = J.floorY || 0, n = P.pts.length, notes = {ops: 0, furn: 0, skipped: 0, exact: !!exact};
   placeOpenings(P, (J.doors || []).concat(J.windows || []).concat(J.openings || []), toPlan, floorY, notes);
   // muebles altos pegados al muro (clósets y repisas de tablaroca): se juntan en un clóset existente por muro
@@ -1720,6 +1804,10 @@ function quickAlign(A, B){ // transforma B (rápido) sobre A (malla): {k, tx, ty
   best.map = function(p){ var q = rot(p, best.k); return {x: q.x + best.tx, y: q.y + best.ty}; };
   return best;
 }
+function overlayMeta(m, al){ // malla puesta sobre la planta del escaneo rápido: el giro (k·90°) y corrimiento de quickAlign se pasan a la meta de la malla
+  var ph = al.k * Math.PI / 2, cp = Math.cos(ph), sp = Math.sin(ph);
+  return {th: m.th - ph, ox: cp * m.ox - sp * m.oy - al.tx, oy: sp * m.ox + cp * m.oy - al.ty};
+}
 function mergeQuickScan(P, R){ // P: cuarto con malla, R: cuarto del escaneo rápido. Cambia P.ops; regresa notas
   var al = quickAlign(P.pts, R.pts), N = {score: al.score, nuevas: 0, mejoradas: 0, fuera: 0};
   if (al.score < 0.6){ N.fail = true; return N; }
@@ -1730,8 +1818,9 @@ function mergeQuickScan(P, R){ // P: cuarto con malla, R: cuarto del escaneo rá
     for (var i = 0; i < n; i++){ var f = edgeInfo(P.pts, i); if (Math.abs(f.ux * ux + f.uy * uy) < 0.9) continue; var t = (c.x - f.a.x) * f.ux + (c.y - f.a.y) * f.uy, d = Math.abs((c.x - f.a.x) * f.nx + (c.y - f.a.y) * f.ny); if (t > -0.1 && t < f.len + 0.1 && d < bd){ bd = d; best = i; bp = t; } }
     if (best < 0 || bd > 0.4){ N.fuera++; return; }
     var no = {wall: best, pos: Math.round(bp * 100) / 100, w: o.w, h: o.h, sill: o.sill, type: o.type, qs: 1};
+    if (o.vano) no.vano = 1;
     var old = P.ops.filter(function(p){ return p.wall === best && Math.abs(p.pos - bp) < (p.w + o.w) / 2; });
-    if (old.length){ var k = P.ops.indexOf(old[0]); if (old[0].vano) no.vano = 1; P.ops[k] = no; for (var j = 1; j < old.length; j++) P.ops.splice(P.ops.indexOf(old[j]), 1); N.mejoradas++; }
+    if (old.length){ var k = P.ops.indexOf(old[0]); if (old[0].vano) no.vano = 1; if (old[0].da) no.da = old[0].da; P.ops[k] = no; for (var j = 1; j < old.length; j++) P.ops.splice(P.ops.indexOf(old[j]), 1); N.mejoradas++; }
     else { P.ops.push(no); N.nuevas++; }
   });
   clampOps(P); return N;
@@ -1739,6 +1828,36 @@ function mergeQuickScan(P, R){ // P: cuarto con malla, R: cuarto del escaneo rá
 
 /* ---------- malla LiDAR (ARKit): clases 1 muro, 2 piso, 3 techo, 6 ventana, 7 puerta ---------- */
 function median(a){ if (!a.length) return 0; a = a.slice().sort(function(x, y){ return x - y; }); return a[a.length >> 1]; }
+/* techo inclinado en la malla: plano que mejor ajusta al techo junto a los muros (ahí no hay plafón escalonado).
+   Regresa {A, B, C} con alto sobre el piso = A + B·x + C·z (coordenadas del escaneo) o null si el techo está parejo (< 6 cm). */
+function meshSlope(pos, idx, cls, info){
+  var m = info.fp && info.fp.meta, pts = info.fp; if (!m || !pts || pts.length < 3) return null;
+  var c = Math.cos(-m.th), s = Math.sin(-m.th), fy = info.floorY, cyy = info.ceilY, nf = cls.length, X = [], f, k;
+  for (f = 0; f < nf; f++){ if (cls[f] !== 3) continue;
+    var x = 0, y = 0, z = 0; for (k = 0; k < 3; k++){ var v = idx[3 * f + k] * 3; x += pos[v]; y += pos[v + 1]; z += pos[v + 2]; } x /= 3; y /= 3; z /= 3;
+    if (Math.abs(y - cyy) > 0.5) continue; var p = {x: x * c - z * s - m.ox, y: x * s + z * c - m.oy};
+    if (!pip(p, pts) || distToPoly(p, pts) > 0.7) continue; X.push([x, z, y - fy]); }
+  if (X.length < 60) return null;
+  function fit(L){ var n = L.length, sx = 0, sz = 0, sh = 0; L.forEach(function(q){ sx += q[0]; sz += q[1]; sh += q[2]; }); var mx = sx / n, mz = sz / n, mh = sh / n, a = 0, b = 0, cc = 0, d = 0, e = 0;
+    L.forEach(function(q){ var dx = q[0] - mx, dz = q[1] - mz, dh = q[2] - mh; a += dx * dx; b += dx * dz; cc += dz * dz; d += dx * dh; e += dz * dh; });
+    var det = a * cc - b * b; if (Math.abs(det) < 1e-9) return null; var B = (d * cc - e * b) / det, C = (e * a - d * b) / det; return {A: mh - B * mx - C * mz, B: B, C: C}; }
+  var F = fit(X); if (!F) return null;
+  for (var it = 0; it < 2; it++){ var res = X.map(function(q){ return Math.abs(q[2] - (F.A + F.B * q[0] + F.C * q[1])); }), lim = Math.max(0.03, median(res) * 2.5), L2 = X.filter(function(q, j){ return res[j] <= lim; }); if (L2.length < 40) break; F = fit(L2) || F; X = L2; }
+  var hs = X.map(function(q){ return F.A + F.B * q[0] + F.C * q[1]; }), lo = Math.min.apply(null, hs), hi = Math.max.apply(null, hs);
+  var resid = median(X.map(function(q){ return Math.abs(q[2] - (F.A + F.B * q[0] + F.C * q[1])); }));
+  if (hi - lo < 0.06 || hi - lo > 1.5 || resid > 0.03) return null;
+  return F;
+}
+/* pasa la inclinación del escaneo a la planta (P.slope: alto = a + b·x + c·y) y deja P.H como el promedio de las esquinas */
+function slopeToPlan(P, F, meta){
+  var c = Math.cos(-meta.th), s = Math.sin(-meta.th), b = F.B * c - F.C * s, cc = F.B * s + F.C * c;
+  P.slope = {a: Math.round((F.A + b * meta.ox + cc * meta.oy) * 1000) / 1000, b: Math.round(b * 10000) / 10000, c: Math.round(cc * 10000) / 10000};
+  var hs = P.pts.map(function(p){ return hAt(P, p.x, p.y); }); P.H = Math.round(hs.reduce(function(a, h){ return a + h; }, 0) / hs.length * 100) / 100;
+}
+/* copia de la malla con el techo "enderezado" (cada punto se escala hacia el piso según el alto del techo ahí): así la detección de puertas, trabes y plafón no confunde la inclinación */
+function meshFlatten(pos, F, floorY, Hm){
+  var out = new Float32Array(pos); for (var i = 0; i < out.length; i += 3){ var h = F.A + F.B * out[i] + F.C * out[i + 2]; if (h > 1) out[i + 1] = floorY + (out[i + 1] - floorY) * Hm / h; } return out;
+}
 function meshInfo(pos, idx, cls){
   var nf = cls.length, i, k, fy = [], cy = [], f, c, v, ymin = 1e9, ymax = -1e9;
   for (f = 0; f < nf; f++){
@@ -1781,6 +1900,7 @@ function meshOpenings(pos, idx, cls, floorY){ // grupos de caras clasificadas co
     var w = Math.hypot(x1 - x0, z1 - z0), h = y1 - y0;
     if (np < 12 || w < 0.4 || h < 0.5 || w > 4 || h > 3) return;
     var isWin = comp[0].c === 6, bottom = y0 - floorY;
+    if (!isWin && w > 1.9 && h < 1.8) return; /* "puerta" ancha y chaparra (más de 1.90 de ancho y menos de 1.80 de alto): es ropa, cama o mueble que el iPhone tomó por puerta; un cancel corredizo sí es alto */
     out.push({kind: isWin ? 'window' : 'door', cx: (x0 + x1) / 2, cz: (z0 + z1) / 2, cy: (y0 + y1) / 2, w: w, h: h});
   });
   return out;
@@ -1877,6 +1997,7 @@ function orthoSimplify(V, minEdge){
 }
 /* salientes o entrantes chicos (≤1.8 m de ancho, ≤1.5 m de fondo) sin muro al fondo: es piso visto por una puerta
    o un rincón que no se escaneó. Se quitan y el muro queda derecho. */
+var VANO_MAX = 2.6; /* paso sin puerta más ancho que se acepta (cocina abierta, arco): lo que se ve por él no entra a la planta */
 function cutBumps(V, wallAt){
   for (var guard = 0; guard < 30 && V.length > 4; guard++){
     var n = V.length, done = false;
@@ -1885,17 +2006,34 @@ function cutBumps(V, wallAt){
       var hAB = Math.abs(A.y - B.y) < 1e-6, hCD = Math.abs(Cq.y - D.y) < 1e-6, hEF = Math.abs(E.y - F.y) < 1e-6;
       if (hAB !== hCD || hAB !== hEF) continue;
       var line = hAB ? A.y : A.x, line2 = hEF ? E.y : E.x, far = hCD ? Cq.y : Cq.x;
-      if (Math.abs(line - line2) > 0.08) continue;
-      var depth = Math.abs(far - line), width = Math.hypot(D.x - Cq.x, D.y - Cq.y);
-      if (depth < 0.08 || depth > 1.5 || width < 0.4 || width > 1.8) continue;
+      // escalón: un lado del saliente arranca de un nicho (ej. la cava junto al paso a la cocina). Se corta hasta el muro del cuarto
+      // (la línea más lejos del fondo) y el nicho se queda.
+      var step = Math.abs(line - line2) > 0.08, base = line, keepB = false;
+      if (step){
+        if (Math.abs(line - line2) > 0.6) continue;
+        keepB = Math.abs(far - line2) > Math.abs(far - line); base = keepB ? line2 : line;
+        var other = keepB ? line : line2; // la línea del nicho debe quedar entre el muro del cuarto y el fondo, con fondo de sobra
+        if ((other - base) * (far - other) <= 0 || Math.abs(far - other) < 0.3) continue;
+      }
+      var depth = Math.abs(far - base), width = Math.hypot(D.x - Cq.x, D.y - Cq.y);
+      if (depth < 0.08 || depth > 1.5 || width < 0.4 || width > VANO_MAX + 0.6) continue; // lo visto por el paso puede ser más ancho que el paso
       // dirección: B->C y D->E opuestas (forma de U)
       var s1 = hAB ? Cq.y - B.y : Cq.x - B.x, s2 = hAB ? E.y - D.y : E.x - D.x; if (s1 * s2 >= 0) continue;
       var cov = 0, ns = 0, L = width, k;
       for (k = 0.1; k < L - 0.05; k += 0.05){ var t = k / L; ns++; if (wallAt(Cq.x + (D.x - Cq.x) * t, Cq.y + (D.y - Cq.y) * t)) cov++; }
       if (ns && cov / ns > 0.3) continue; // tiene muro al fondo: es un nicho real
+      var out = [];
+      if (step){ // se quita el fondo (C, D) y el lado del paso se recorre hasta la línea del muro del cuarto; el nicho se queda
+        for (k = 0; k < n; k++){ var r2 = (k - (i + 1) + n) % n;
+          if (r2 === 1 || r2 === 2) continue;
+          if (r2 === 0 && !keepB){ out.push(hAB ? {x: E.x, y: A.y} : {x: A.x, y: E.y}); continue; }
+          if (r2 === 3 && keepB){ out.push(hEF ? {x: B.x, y: F.y} : {x: F.x, y: B.y}); continue; }
+          out.push(V[k]); }
+      } else {
       // A se queda; se quitan B, C, D, E; F se queda (A y F quedan alineados)
-      var out = []; for (k = 0; k < n; k++){ var r = (k - (i + 1) + n) % n; if (r < 4) continue; out.push(V[k]); }
+      for (k = 0; k < n; k++){ var r = (k - (i + 1) + n) % n; if (r < 4) continue; out.push(V[k]); }
       if (hAB) out.forEach(function(p){ if (p === F) p.y = A.y; }); else out.forEach(function(p){ if (p === F) p.x = A.x; });
+      }
       // quitar vértices alineados que quedan
       var clean = []; for (k = 0; k < out.length; k++){ var p0 = out[(k + out.length - 1) % out.length], p1 = out[k], p2 = out[(k + 1) % out.length];
         var col = (Math.abs(p0.y - p1.y) < 1e-6 && Math.abs(p1.y - p2.y) < 1e-6) || (Math.abs(p0.x - p1.x) < 1e-6 && Math.abs(p1.x - p2.x) < 1e-6); if (!col) clean.push(p1); }
@@ -2060,14 +2198,18 @@ function meshPartitions(pos, idx, cls, info, pts){
   for (var e = 0; e < n; e++){
     var ed = edgeInfo(pts, e), steps = Math.floor(ed.len / c), gap = -1, ct = Math.cos(m.th), st = Math.sin(m.th);
     function cellAt(px, py){ var wx = px + m.ox, wz = py + m.oy; return toCell(wx, wz); } // plano -> celda (mismo marco girado)
-    var has = []; for (var s2 = 0; s2 < steps; s2++){ var u2 = (s2 + 0.5) * c, w0 = 0, fo = 0;
-      for (var dd = -0.2; dd <= 0.15; dd += c){ var gq = cellAt(ed.a.x + ed.ux * u2 - ed.nx * dd, ed.a.y + ed.uy * u2 - ed.ny * dd), kq = gq.y * W + gq.x; if (gq.x >= 0 && gq.y >= 0 && gq.x < W && gq.y < H && wm[kq] && loW[kq] < 1.6) w0 = 1; }
+    var has = []; for (var s2 = 0; s2 < steps; s2++){ var u2 = (s2 + 0.5) * c, w0 = 0, fo = 0, dl = 99;
+      for (var dd = -0.2; dd <= 0.15; dd += c){ var gq = cellAt(ed.a.x + ed.ux * u2 - ed.nx * dd, ed.a.y + ed.uy * u2 - ed.ny * dd), kq = gq.y * W + gq.x; if (gq.x >= 0 && gq.y >= 0 && gq.x < W && gq.y < H){ if (wm[kq] && loW[kq] < 1.6) w0 = 1; if (hiY[kq] < dl) dl = hiY[kq]; } }
       for (dd = 0.15; dd <= 0.8; dd += c){ var go = cellAt(ed.a.x + ed.ux * u2 - ed.nx * dd, ed.a.y + ed.uy * u2 - ed.ny * dd), ko = go.y * W + go.x; if (go.x >= 0 && go.y >= 0 && go.x < W && go.y < H && flo[ko]) fo = 1; }
-      has.push({w: w0, f: fo}); }
+      has.push({w: w0, f: fo, d: dl}); }
     for (s2 = 0; s2 <= steps; s2++){ var open = s2 < steps && !has[s2].w;
       if (open && gap < 0) gap = s2;
       if (!open && gap >= 0){ var gw2 = (s2 - gap) * c, nfo = 0; for (var z = gap; z < s2; z++) if (has[z].f) nfo++;
-        if (gw2 >= 0.6 && gw2 <= 1.8 && nfo >= (s2 - gap) * 0.5 && gap > 0 && s2 < steps) ops.push({wall: e, pos: Math.round((gap + s2) / 2 * c * 100) / 100, w: Math.round(gw2 * 100) / 100, h: 2.1, sill: 0, type: 'puerta', vano: 1});
+        // basta con ver un poco de piso del otro lado (no hace falta entrar: p. ej. el paso a la cocina visto desde la sala)
+        if (gw2 >= 0.6 && gw2 <= VANO_MAX && nfo >= (s2 - gap) * 0.3 && gap > 0 && s2 < steps){
+          var dh = []; for (z = gap; z < s2; z++) if (has[z].d < 9) dh.push(has[z].d);
+          var Hc = (cyy - fy) - 0.02, vh = dh.length >= (s2 - gap) * 0.4 ? Math.max(1.9, Math.min(Hc, dh.sort(function(x, y){ return x - y; })[Math.floor(dh.length * 0.2)])) : Hc; // sin dintel visto: el paso llega al techo
+          ops.push({wall: e, pos: Math.round((gap + s2) / 2 * c * 100) / 100, w: Math.round(gw2 * 100) / 100, h: Math.round(vh * 100) / 100, sill: 0, type: 'puerta', vano: 1}); }
         gap = -1; } }
   }
   return {furn: furn, ops: ops};
@@ -2128,6 +2270,20 @@ function meshStructure(pos, idx, cls, info, pts){
    libre, es un mueble fijo. Sus divisiones (paneles que van del piso hasta arriba) parten los módulos y los
    entrepaños (capas horizontales que cubren el módulo) se cuentan. Sale como mueble a la medida "existente" (exist:1):
    no se cotiza, se ve en el 3D en tablaroca y no se confunde con muros divisorios ni con objetos sueltos. */
+/* "Muro divisorio" paralelo a un muro del cuarto y a menos de 60 cm de él: nadie construye un muro ahí;
+   es el frente de un clóset o de repisas fijas (lo que ve el escaneo entre la ropa). Se cambia por clóset existente. */
+function muroPegado(P, f){
+  if (f.k !== 'muro' || !P.closed) return null;
+  var D = divSeg(f), n = P.pts.length, i;
+  for (i = 0; i < n; i++){
+    var e = edgeInfo(P.pts, i); if (Math.abs(D.ux * e.ux + D.uy * e.uy) < 0.97) continue;
+    var dist = (f.x - e.a.x) * e.nx + (f.y - e.a.y) * e.ny, gap = dist - D.d / 2; if (gap < 0.05 || gap > 0.6) continue;
+    var ta = (D.a.x - e.a.x) * e.ux + (D.a.y - e.a.y) * e.uy, tb = (D.b.x - e.a.x) * e.ux + (D.b.y - e.a.y) * e.uy;
+    var t0 = Math.max(0, Math.min(ta, tb)), t1 = Math.min(e.len, Math.max(ta, tb)); if (t1 - t0 < 0.6) continue;
+    return closetMake(P, i, t0, t1, Math.min(0.9, dist + D.d / 2), Math.max(1.6, (f.h || P.H) - 0.02), [{t: 'repisas', w: t1 - t0, ns: 2}]);
+  }
+  return null;
+}
 function closetMake(P, wi, t0, t1, D, H, mods, extra){
   var e = edgeInfo(P.pts, wi), tc = (t0 + t1) / 2, W = t1 - t0;
   var q = {mat: 'tablaroca', canal: 4, p: 1, ropa: 'mitad', cajN: 0, zapP: 0, largo: 0, pue: 'sin', led: 0, ledPos: ['repisas'], ledCol: 'calido'};
@@ -2438,6 +2594,8 @@ function alignFrameT(t, R){ // t: matriz 4×4 por columnas (cámara → mundo)
 }
 /* ================= Instalación eléctrica (antes en obra.js; aquí para que el panel de obras también la tenga en materials) ================= */
 /* ---------- lo que se prende con apagador (circuitos de alumbrado) ---------- */
+/* arbotantes (lámparas de muro, luz arriba y abajo): P.arb = [{wall, pos, h}] */
+function arbOf(P){ return (P.arb || []).filter(function(a){ return a.wall < P.pts.length; }).map(function(a){ var e = edgeInfo(P.pts, a.wall); return {x: e.a.x + e.ux * a.pos + e.nx * 0.05, y: e.a.y + e.uy * a.pos + e.ny * 0.05, wall: a.wall, pos: a.pos, h: a.h || 1.9, e: e}; }); }
 function lightCircuits(P){
   var cs = P.cs || {}, L = [];
   if (lampsOn(P)){ var lp = lampsOf(P); if (lp.length) L.push({id: 'lamp', n: regOn(P) ? 'Paneles LED del plafón' : 'Lámparas empotrables', pts: lp, led: 0}); }
@@ -2445,11 +2603,12 @@ function lightCircuits(P){
   if (cs.ledLiso) L.push({id: 'ledliso', n: 'Tira LED perimetral', pts: [offsetPoly(P.pts, 0.1) ? offsetPoly(P.pts, 0.1)[0] : P.pts[0]], led: 1});
   var ps = profSegs(P); if (ps.length) L.push({id: 'prof', n: 'Perfiles LED del plafón', pts: ps.map(function(s){ return s[0]; }), led: 1});
   var wl = []; (P.wled || []).forEach(function(k, i){ if (k && i < P.pts.length){ var e = edgeInfo(P.pts, i); wl.push({x: e.mx + e.nx * 0.05, y: e.my + e.ny * 0.05}); } }); if (wl.length) L.push({id: 'wled', n: 'Perfiles LED en muros', pts: wl, led: 1});
+  var ar = arbOf(P); if (ar.length) L.push({id: 'arb', n: 'Arbotantes', pts: ar.map(function(a){ return {x: a.x, y: a.y}; }), led: 0, wall: 1});
   if (cs.stars){ var c0 = findInside(ceilZone(P)); L.push({id: 'stars', n: 'Cielo estrellado', pts: [c0], led: 1}); }
   (P.furn || []).forEach(function(f){ if (f.k === 'mod' && !f.exist && f.q && f.q.led) L.push({id: 'mod' + modKey(f), n: 'LED del ' + (f.label || 'mueble').toLowerCase(), pts: [{x: f.x, y: f.y}], led: 1, mod: f}); });
   return L;
 }
-var ELK = {apa: 'Apagador', esc: 'Apagador de escalera', con: 'Contacto'};
+var ELK = {apa: 'Apagador', esc: 'Apagador de escalera', con: 'Contacto', ciega: 'Contacto actual que se cancela (tapa ciega)'};
 function elecXY(P, p){ var e = edgeInfo(P.pts, Math.min(p.wall, P.pts.length - 1)); return {x: e.a.x + e.ux * p.pos + e.nx * 0.012, y: e.a.y + e.uy * p.pos + e.ny * 0.012, e: e}; }
 function elecBlocked(P, wall, t, h){
   if (P.ops.some(function(o){ return o.wall === wall && Math.abs(t - o.pos) < o.w / 2 + 0.08 && h > o.sill - 0.05 && h < o.sill + o.h + 0.05; })) return true;
@@ -2464,6 +2623,11 @@ function elecSuggest(P){
   function side(o, h){ var e = edgeInfo(P.pts, o.wall), a = o.pos - o.w / 2 - 0.15, b = o.pos + o.w / 2 + 0.15;
     var okA = a > 0.12 && !elecBlocked(P, o.wall, a, h), okB = b < e.len - 0.12 && !elecBlocked(P, o.wall, b, h);
     if (okA && okB) return e.len - b > a ? b : a; if (okB) return b; if (okA) return a; return Math.max(0.12, Math.min(e.len - 0.12, b)); }
+  var CA = C.filter(function(c){ return c.id === 'arb'; }); C = C.filter(function(c){ return c.id !== 'arb'; });
+  if (CA.length){ // arbotantes: su propio apagador en el muro decorativo, junto a la orilla (ranurado y manguera corrugada)
+    var ar = arbOf(P)[0], ea = ar.e, ta = [0.3, ea.len - 0.3].filter(function(t){ return !elecBlocked(P, ar.wall, t, 1.2); }).sort(function(a, b){ return Math.abs(a - ar.pos) - Math.abs(b - ar.pos); })[0];
+    if (ta == null) C.push(CA[0]); else out.push({k: 'apa', wall: ar.wall, pos: Math.round(ta * 100) / 100, h: 1.2, circ: ['arb']});
+  }
   if (C.length){
     var d0 = doors[0] || {wall: 0, pos: 0.3, w: 0}, t0 = side(d0, 1.2), dir = t0 > d0.pos ? 1 : -1;
     for (var k = 0; k * 3 < C.length; k++) out.push({k: 'apa', wall: d0.wall, pos: Math.round((t0 + dir * k * 0.12) * 100) / 100, h: 1.2, circ: C.slice(k * 3, k * 3 + 3).map(function(c){ return c.id; })});
@@ -2482,7 +2646,8 @@ function elecSuggest(P){
     if (f.mt === 'bano') out.push({k: 'con', wall: f.wall, pos: Math.round((tc + f.w / 2 + 0.2) * 100) / 100, h: 1.1, nota: 'junto al espejo'}); });
   return out;
 }
-function elecLabel(P, p){ var E = P.elec || [], same = E.filter(function(q){ return q.k === p.k || (p.k !== 'con' && q.k !== 'con'); }), i = same.indexOf(p); return (p.k === 'con' ? 'C' : 'S') + (i + 1); }
+function elecPre(k){ return k === 'con' ? 'C' : k === 'ciega' ? 'X' : 'S'; }
+function elecLabel(P, p){ var E = P.elec || [], same = E.filter(function(q){ return elecPre(q.k) === elecPre(p.k); }), i = same.indexOf(p); return elecPre(p.k) + (i + 1); }
 function circName(P, id){ var c = lightCircuits(P).filter(function(x){ return x.id === id; })[0]; return c ? c.n : id; }
 /* cable: [uso, color, calibre] · tubo según cuántos cables lleva */
 function wire(u, col, cal){ return {u: u, c: col, cal: cal}; }
@@ -2493,9 +2658,33 @@ function perimS(P, wall, pos){ var s = 0; for (var i = 0; i < wall; i++) s += ed
 function elecRuns(P){
   var E = P.elec || [], C = lightCircuits(P), R = [], H = P.H, per = perim(P.pts);
   if (!E.length) return {runs: R};
-  var sw = E.filter(function(p){ return p.k === 'apa'; }), es = E.filter(function(p){ return p.k === 'esc'; }), con = E.filter(function(p){ return p.k === 'con'; });
-  var main = sw[0] || es[0] || con[0], pm = elecXY(P, main), reg = {x: pm.x + pm.e.nx * 0.35, y: pm.y + pm.e.ny * 0.35};
+  var sw = E.filter(function(p){ return p.k === 'apa'; }), es = E.filter(function(p){ return p.k === 'esc'; }), con = E.filter(function(p){ return p.k === 'con'; }), cg = E.filter(function(p){ return p.k === 'ciega'; });
   function push(o){ o.tubo = tubeFor(o.hilos); o.largo = Math.round(o.largo * 10) / 10; R.push(o); }
+  /* caja del contacto actual que se cancela: de ahí se toma la corriente de ese muro (contacto nuevo reubicado y apagador de arbotantes), ranurando el muro */
+  function cgOf(w){ return cg.filter(function(x){ return x.wall === w; })[0]; }
+  function rlen(r){ var L = 0; for (var k = 1; k < r.length; k++) L += Math.abs(r[k][0] - r[k - 1][0]) + Math.abs(r[k][1] - r[k - 1][1]); return L; }
+  /* ruta de la ranura en el muro (t a lo largo, y alto): derecha y a escuadra. En el muro decorativo nada pasa por detrás del mármol:
+     se sube por la franja de lambrín y se cruza por DENTRO de la ceja (sin ranura). Sale lo más corto posible si la caja actual cae en la zona del mármol. */
+  function rutaW(w, p, q){
+    var D = decoOf(P, w), cj = (P.wceja || {})[w], e = edgeInfo(P.pts, w), hw = wallHs(P, w), c0 = D ? e.len / 2 - D.cen / 2 : -1, c1 = D ? e.len / 2 + D.cen / 2 : -1, R0 = [p];
+    function inPvc(t){ return D && t > c0 + 0.005 && t < c1 - 0.005; } function side(t){ return t <= e.len / 2 ? 0 : 1; }
+    function add(pt){ var l = R0[R0.length - 1]; if (Math.abs(l[0] - pt[0]) + Math.abs(l[1] - pt[1]) > 0.005) R0.push([Math.round(pt[0] * 100) / 100, Math.round(pt[1] * 100) / 100]); }
+    if (!D || !cj){ add([q[0], p[1]]); add(q); return R0; }
+    var cur = p; if (inPvc(cur[0])){ var te = side(cur[0]) ? c1 + 0.08 : c0 - 0.08; add([te, cur[1]]); cur = [te, cur[1]]; } // a la orilla del mármol más cercana, a la altura de la caja
+    if (side(cur[0]) === side(q[0]) && !inPvc(q[0])){ add([cur[0], q[1]]); add(q); return R0; } // misma franja: derecho y luego a lo largo
+    var yX = Math.round((Math.min(hw[0], hw[1]) - (cj.h || 0.15) / 2) * 100) / 100; add([cur[0], yX]); add([q[0], yX]); add(q); return R0; // sube a la ceja, cruza por dentro y baja
+  }
+  con.filter(function(c){ return c.reub && cgOf(c.wall); }).forEach(function(c){ var x = cgOf(c.wall), ru = rutaW(c.wall, [x.pos, x.h], [c.pos, c.h]);
+    push({id: 'C' + (R.length + 1), circ: 'C', wall: c.wall, ruta: ru, de: 'Caja del contacto actual ' + elecLabel(P, x) + ' (queda con tapa ciega, bajo el recubrimiento)', a: 'Contacto ' + elecLabel(P, c) + ' nuevo a ' + Math.round(c.h * 100) + ' cm', largo: rlen(ru) + 0.3, hilos: [wire('Fase', 'negro', 12), wire('Neutro', 'blanco', 12), wire('Tierra', 'verde', 12)], nota: 'ranurado en el muro con manguera corrugada, antes de forrar'}); });
+  var swL = sw.filter(function(s){ return cgOf(s.wall) && (s.circ || []).length && (s.circ || []).every(function(id){ return id === 'arb'; }); });
+  swL.forEach(function(s){ var x = cgOf(s.wall), cn = con.filter(function(c){ return c.reub && c.wall === s.wall; })[0], src = cn ? {pos: cn.pos, h: cn.h, n: 'Contacto ' + elecLabel(P, cn) + ' nuevo'} : {pos: x.pos, h: x.h, n: 'Caja del contacto actual ' + elecLabel(P, x)};
+    var ru = rutaW(s.wall, [src.pos, src.h], [s.pos, s.h]); // el apagador toma la corriente de la caja más cercana (el contacto nuevo si está en la misma franja)
+    push({id: 'A' + (R.length + 1), circ: 'A', wall: s.wall, ruta: ru, de: src.n, a: 'Apagador ' + elecLabel(P, s) + ' de los arbotantes', largo: rlen(ru) + 0.3, hilos: [wire('Fase', 'negro', 14), wire('Neutro', 'blanco', 14), wire('Tierra', 'verde', 14)], nota: 'ranurado con manguera corrugada'});
+    var ar = arbOf(P).filter(function(a){ return a.wall === s.wall; }).sort(function(a, b){ return Math.abs(a.pos - s.pos) - Math.abs(b.pos - s.pos); });
+    if (ar.length){ var ra = [[s.pos, s.h]], cur = [s.pos, s.h]; ar.forEach(function(a){ rutaW(s.wall, cur, [a.pos, a.h]).slice(1).forEach(function(pt){ ra.push(pt); }); cur = [a.pos, a.h]; });
+      push({id: 'A' + (R.length + 1), circ: 'A', wall: s.wall, ruta: ra, de: 'Apagador ' + elecLabel(P, s), a: 'Arbotantes (' + ar.length + ' salidas, de una en una)', largo: rlen(ra) + 0.15 * ar.length + 0.3, hilos: [wire('Retorno', 'rojo', 14), wire('Neutro', 'blanco', 14), wire('Tierra', 'verde', 14)], nota: (P.wceja || {})[s.wall] ? 'de un arbotante al otro cruza por dentro de la ceja (sin ranura), nunca detrás del mármol' : 'ranurado por el muro, sin subir al plafón'}); } });
+  sw = sw.filter(function(s){ return swL.indexOf(s) < 0; }); con = con.filter(function(c){ return !(c.reub && cgOf(c.wall)); });
+  var main = sw[0] || es[0] || con[0] || swL[0] || E[0], pm = elecXY(P, main), reg = {x: pm.x + pm.e.nx * 0.35, y: pm.y + pm.e.ny * 0.35};
   var lightSw = sw.concat(es);
   if (lightSw.length){
     push({id: 'A1', circ: 'A', de: 'Centro de carga', a: 'Registro R1 (caja en el plafón, arriba del apagador)', largo: 1.5 + (H - 1.6) + 0.35, hilos: [wire('Fase', 'negro', 14), wire('Neutro', 'blanco', 14), wire('Tierra', 'verde', 14)]});
@@ -2503,8 +2692,8 @@ function elecRuns(P){
       push({id: 'A' + (R.length + 1), circ: 'A', de: 'Registro R1', a: 'Apagador ' + elecLabel(P, s) + ' (' + (s.circ || []).length + ((s.circ || []).length > 1 ? ' botones' : ' botón') + ')', largo: (H - s.h) + mDist(reg, xy) + 0.3, hilos: [wire('Fase', 'negro', 14)].concat(ret)}); });
     es.forEach(function(s){ var xy = elecXY(P, s);
       push({id: 'A' + (R.length + 1), circ: 'A', de: 'Registro R1', a: 'Apagador de escalera ' + elecLabel(P, s), largo: (H - s.h) + mDist(reg, xy) + 0.3, hilos: [wire('Viajero', 'amarillo', 14), wire('Viajero', 'amarillo', 14), wire('Retorno', 'rojo', 14)], nota: 'el otro extremo es el primer botón de ' + elecLabel(P, sw[0] || s) + ' (también de escalera)'}); });
-    C.forEach(function(c){ var used = E.some(function(p){ return p.k !== 'con' && (p.circ || []).indexOf(c.id) >= 0; }); if (!used || !c.pts.length) return;
-      var Lc = chainLen(reg, c.pts) + c.pts.length * 0.15; if (c.mod) Lc += H - (c.mod.h || 2.4);
+    C.forEach(function(c){ var used = sw.concat(es).some(function(p){ return (p.circ || []).indexOf(c.id) >= 0; }); if (!used || !c.pts.length) return;
+      var Lc = chainLen(reg, c.pts) + c.pts.length * 0.15; if (c.mod) Lc += H - (c.mod.h || 2.4); if (c.wall) Lc += arbOf(P).reduce(function(a, x){ return a + Math.max(0.3, hAt(P, x.x, x.y) - x.h); }, 0); // bajada por el muro a cada arbotante
       push({id: 'A' + (R.length + 1), circ: 'A', de: 'Registro R1', a: c.n + (c.pts.length > 1 ? ' (' + c.pts.length + ' salidas, de una en una)' : ''), largo: Lc, hilos: [wire('Retorno', 'rojo', 14), wire('Neutro', 'blanco', 14), wire('Tierra', 'verde', 14)], nota: c.led ? 'llega a la fuente LED de 12 V; de la fuente a la tira van 2 cables cal. 18 (rojo + y negro −), sin tubo' : ''}); });
   }
   if (con.length){
@@ -2527,13 +2716,16 @@ function elecMaterials(P, row){
   if (bt[1]) row(G, 'Apagador sencillo con placa', bt[1], 'pzas'); if (bt[2]) row(G, 'Apagador doble con placa', bt[2], 'pzas'); if (bt[3]) row(G, 'Apagador triple con placa', bt[3], 'pzas');
   if (es.length) row(G, 'Apagador de escalera (3 vías)', es.length + 1, 'pzas', 'uno en cada puerta; el primer botón del apagador principal también es de escalera');
   if (con.length) row(G, 'Contacto dúplex con tierra y placa', con.length, 'pzas');
+  var nCg = E.filter(function(p){ return p.k === 'ciega'; }).length; if (nCg) row(G, 'Tapa ciega para caja', nCg, 'pzas', 'el contacto actual se cancela: se aíslan los cables y queda tapado bajo el recubrimiento');
   row(G, 'Chalupa (caja) para apagador o contacto', sw.length + es.length + con.length, 'pzas');
-  var nl = lampsOn(P) ? lampsOf(P).length : 0; row(G, 'Caja octagonal (registro en plafón)', nl + 1, 'pzas', 'una por lámpara y una de registro R1');
+  var RRm = elecRuns(P).runs, usaR1 = RRm.some(function(r){ return /Registro R1|Centro de carga/.test(r.de); }), nArb = arbOf(P).length; // todo sale de la caja de un contacto que ya existe: sin registro en plafón ni pastillas nuevas
+  var nl = lampsOn(P) ? lampsOf(P).length : 0; if (usaR1 || nl) row(G, 'Caja octagonal (registro en plafón)', nl + (usaR1 ? 1 : 0), 'pzas', usaR1 ? 'una por lámpara y una de registro R1' : 'una por lámpara');
+  if (nArb) row(G, 'Caja para arbotante (chalupa o redonda, según el arbotante)', nArb, 'pzas');
   var T0 = elecTotals(P); Object.keys(T0.cab).sort().forEach(function(k){ row(G, k, Math.ceil(T0.cab[k] * 1.1), 'm', 'según el diagrama eléctrico + 10%'); });
   Object.keys(T0.tub).forEach(function(k){ row(G, 'Tubo poliducto ' + k, Math.ceil(T0.tub[k] * 1.1), 'm'); });
   var nLed = lightCircuits(P).filter(function(c){ return c.led; }).length; if (nLed) row(G, 'Fuente (driver) LED 12 V', nLed, 'pzas', 'una por cada tira o grupo de perfiles; de la potencia de los metros de tira');
-  if (sw.length || es.length) row(G, 'Pastilla termomagnética 15 A (alumbrado)', 1, 'pza');
-  if (con.length) row(G, 'Pastilla termomagnética 20 A (contactos)', 1, 'pza');
+  if (usaR1 && (sw.length || es.length)) row(G, 'Pastilla termomagnética 15 A (alumbrado)', 1, 'pza');
+  if (usaR1 && con.length) row(G, 'Pastilla termomagnética 20 A (contactos)', 1, 'pza');
   row(G, 'Conectores de resorte, cinta de aislar y guía', 1, 'juego');
 }
 
@@ -2903,6 +3095,9 @@ function drawPlan(){
     g.lineWidth = selO ? 3 : 1.6; g.strokeStyle = col; g.lineCap = 'butt';
     if (o.type === 'ventana'){
       [0.25, 0.5, 0.75].forEach(function(f){ var ox = -e.nx * WT * f * PV.s, oy = -e.ny * WT * f * PV.s; g.beginPath(); g.moveTo(A.x + ox, A.y + oy); g.lineTo(B.x + ox, B.y + oy); g.stroke(); });
+    } else if (o.vano){ // vano sin puerta: dos líneas punteadas (marco), sin abatimiento
+      g.setLineDash([4, 3]); [0, 1].forEach(function(f){ var ox = -e.nx * WT * f * PV.s, oy = -e.ny * WT * f * PV.s; g.beginPath(); g.moveTo(A.x + ox, A.y + oy); g.lineTo(B.x + ox, B.y + oy); g.stroke(); }); g.setLineDash([]);
+      g.save(); g.fillStyle = col; g.font = '600 10px -apple-system,"Segoe UI",Roboto,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('vano' + (o.da ? ' · ' + o.da.toLowerCase() : ''), (A.x + B.x) / 2 + e.nx * 14, (A.y + B.y) / 2 + e.ny * 14); g.restore();
     } else {
       var rr = o.w * PV.s, dxl = e.nx * rr, dyl = e.ny * rr;
       g.beginPath(); g.moveTo(A.x, A.y); g.lineTo(A.x + dxl, A.y + dyl); g.stroke();
@@ -3861,10 +4056,11 @@ function rebuild3D(){
   for (i = 0; i < n; i++){
     var e = edgeInfo(S.pts, i), fr = e.flip ? {sx: e.b.x, sy: e.b.y, dx: -e.ux, dy: -e.uy} : {sx: e.a.x, sy: e.a.y, dx: e.ux, dy: e.uy};
     var cA = isConvex(S.pts, i), cB = isConvex(S.pts, (i + 1) % n), x0 = -((e.flip ? cB : cA) ? WT : 0), x1 = e.len + ((e.flip ? cA : cB) ? WT : 0);
-    var sh = new THREE.Shape(); sh.moveTo(x0, 0); sh.lineTo(x1, 0); sh.lineTo(x1, H); sh.lineTo(x0, H);
+    var hS = hAt(S, fr.sx, fr.sy), hE = hAt(S, fr.sx + fr.dx * e.len, fr.sy + fr.dy * e.len); function hU(u){ return hS + (hE - hS) * u / e.len; } // techo inclinado: el muro sube o baja a lo largo
+    var sh = new THREE.Shape(); sh.moveTo(x0, 0); sh.lineTo(x1, 0); sh.lineTo(x1, hU(x1)); sh.lineTo(x0, hU(x0));
     var ops = S.ops.filter(function(o){ return o.wall === i; });
     ops.forEach(function(o){
-      var u = e.flip ? e.len - o.pos : o.pos, a0 = u - o.w / 2, a1 = u + o.w / 2, y0 = Math.max(o.sill, 0.003), y1 = Math.min(o.sill + o.h, H - 0.02);
+      var u = e.flip ? e.len - o.pos : o.pos, a0 = u - o.w / 2, a1 = u + o.w / 2, y0 = Math.max(o.sill, 0.003), y1 = Math.min(o.sill + o.h, Math.min(hU(a0), hU(a1)) - 0.02);
       var h = new THREE.Path(); h.moveTo(a0, y0); h.lineTo(a1, y0); h.lineTo(a1, y1); h.lineTo(a0, y1); sh.holes.push(h);
     });
     var geo = new THREE.ExtrudeGeometry(sh, {depth: WT, bevelEnabled: false}); geo.translate(0, 0, -WT);
@@ -3875,8 +4071,8 @@ function rebuild3D(){
     var extras = [];
     // muro partido por divisiones: cada tramo es su propia cara con su acabado
     WF.filter(function(f){ return f.kind === 'p' && f.i === i && f.split; }).forEach(function(f){
-      var u0 = e.flip ? e.len - f.t1 : f.t0, u1 = e.flip ? e.len - f.t0 : f.t1, s2 = new THREE.Shape(); s2.moveTo(u0, 0); s2.lineTo(u1, 0); s2.lineTo(u1, H); s2.lineTo(u0, H);
-      ops.forEach(function(o){ var u = e.flip ? e.len - o.pos : o.pos; if (u < u0 - 0.01 || u > u1 + 0.01) return; var a0 = Math.max(u0 + 0.002, u - o.w / 2), a1 = Math.min(u1 - 0.002, u + o.w / 2), y0 = Math.max(o.sill, 0.003), y1 = Math.min(o.sill + o.h, H - 0.02);
+      var u0 = e.flip ? e.len - f.t1 : f.t0, u1 = e.flip ? e.len - f.t0 : f.t1, s2 = new THREE.Shape(); s2.moveTo(u0, 0); s2.lineTo(u1, 0); s2.lineTo(u1, hU(u1)); s2.lineTo(u0, hU(u0));
+      ops.forEach(function(o){ var u = e.flip ? e.len - o.pos : o.pos; if (u < u0 - 0.01 || u > u1 + 0.01) return; var a0 = Math.max(u0 + 0.002, u - o.w / 2), a1 = Math.min(u1 - 0.002, u + o.w / 2), y0 = Math.max(o.sill, 0.003), y1 = Math.min(o.sill + o.h, Math.min(hU(a0), hU(a1)) - 0.02);
         var hp = new THREE.Path(); hp.moveTo(a0, y0); hp.lineTo(a1, y0); hp.lineTo(a1, y1); hp.lineTo(a0, y1); s2.holes.push(hp); });
       var om = new THREE.Mesh(new THREE.ShapeGeometry(s2), threeMat(f.mat, 'wall')); om.position.z = 0.003; om.receiveShadow = true; tag(om, {t: 'wall', i: i, key: f.key});
       if (realFace) om.userData.realMat = realFace; gr.add(om); extras.push(om);
@@ -3887,24 +4083,26 @@ function rebuild3D(){
     segs.forEach(function(s){ var b = rb(gr, s[1] - s[0], 0.08, 0.015, (s[0] + s[1]) / 2, 0.04, 0.0075, 'lac:#f3f2ee', 0.004); b.userData.noPick = true; extras.push(b); });
     // oclusión ambiental falsa: unión muro-piso, muro-plafón y esquinas
     (function(){
-      var a = e.a, b = e.b, nx = e.nx, ny = e.ny, o = 0.003, W1 = 0.32, W2 = 0.2, top = S.cs.type === 'cajillo' && offsetPoly(S.pts, S.cs.width) ? H - S.cs.drop : H;
+      var a = e.a, b = e.b, nx = e.nx, ny = e.ny, o = 0.003, W1 = 0.32, W2 = 0.2, top = S.cs.type === 'cajillo' && offsetPoly(S.pts, S.cs.width) ? H - S.cs.drop : H, tA = top + hAt(S, a.x, a.y) - H, tB = top + hAt(S, b.x, b.y) - H;
       function add(P, op){ var q = new THREE.Mesh(quadGeo(P), aoMat(op)); q.userData.noPick = true; q.renderOrder = 2; T.grp.add(q); extras.push(q); }
       add([[a.x, o, a.y], [b.x, o, b.y], [b.x + nx * W1, o, b.y + ny * W1], [a.x + nx * W1, o, a.y + ny * W1]], 0.3);
       add([[a.x + nx * o, 0, a.y + ny * o], [b.x + nx * o, 0, b.y + ny * o], [b.x + nx * o, W2, b.y + ny * o], [a.x + nx * o, W2, a.y + ny * o]], 0.2);
-      add([[a.x + nx * o, top, a.y + ny * o], [b.x + nx * o, top, b.y + ny * o], [b.x + nx * o, top - W2, b.y + ny * o], [a.x + nx * o, top - W2, a.y + ny * o]], 0.16);
+      add([[a.x + nx * o, tA, a.y + ny * o], [b.x + nx * o, tB, b.y + ny * o], [b.x + nx * o, tB - W2, b.y + ny * o], [a.x + nx * o, tA - W2, a.y + ny * o]], 0.16);
       var cw = Math.min(0.28, e.len / 3);
-      if (isConvex(S.pts, i)) add([[a.x + nx * o, 0, a.y + ny * o], [a.x + nx * o, top, a.y + ny * o], [a.x + nx * o + e.ux * cw, top, a.y + ny * o + e.uy * cw], [a.x + nx * o + e.ux * cw, 0, a.y + ny * o + e.uy * cw]], 0.2);
-      if (isConvex(S.pts, (i + 1) % n)) add([[b.x + nx * o, 0, b.y + ny * o], [b.x + nx * o, top, b.y + ny * o], [b.x + nx * o - e.ux * cw, top, b.y + ny * o - e.uy * cw], [b.x + nx * o - e.ux * cw, 0, b.y + ny * o - e.uy * cw]], 0.2);
+      if (isConvex(S.pts, i)) add([[a.x + nx * o, 0, a.y + ny * o], [a.x + nx * o, tA, a.y + ny * o], [a.x + nx * o + e.ux * cw, tA, a.y + ny * o + e.uy * cw], [a.x + nx * o + e.ux * cw, 0, a.y + ny * o + e.uy * cw]], 0.2);
+      if (isConvex(S.pts, (i + 1) % n)) add([[b.x + nx * o, 0, b.y + ny * o], [b.x + nx * o, tB, b.y + ny * o], [b.x + nx * o - e.ux * cw, tB, b.y + ny * o - e.uy * cw], [b.x + nx * o - e.ux * cw, 0, b.y + ny * o - e.uy * cw]], 0.2);
       T.aoCeil = T.aoCeil || []; T.aoCeil.push([[a.x, top - o, a.y], [b.x, top - o, b.y], [b.x + nx * W1, top - o, b.y + ny * W1], [a.x + nx * W1, top - o, a.y + ny * W1]]);
     })();
     ops.forEach(function(o){
-      var u = e.flip ? e.len - o.pos : o.pos, y0 = Math.max(o.sill, 0.003), hh = Math.min(o.h, H - 0.02 - y0), tk = 0.05, zc = -WT / 2;
+      var u = e.flip ? e.len - o.pos : o.pos, y0 = Math.max(o.sill, 0.003), Hu = Math.min(hU(u - o.w / 2), hU(u + o.w / 2)), hh = Math.min(o.h, Hu - 0.02 - y0), tk = 0.05, zc = -WT / 2;
       var frm = o.type === 'ventana' ? fm('met:aluminio') : fm('lac:#f1efe9'), oSurf = {t: 'op', n: S.ops.indexOf(o)};
       function fb(w, h, d, x, y, z, mm){ var b = bx(gr, w, h, d, x, y, z, mm || frm); b.userData.noPick = true; b.userData.surf = oSurf; extras.push(b); return b; }
       if (o.type === 'ventana'){
         fb(o.w, tk, WT * 0.9, u, y0 + tk / 2, zc); fb(o.w, tk, WT * 0.9, u, y0 + hh - tk / 2, zc); fb(tk, hh, WT * 0.9, u - o.w / 2 + tk / 2, y0 + hh / 2, zc); fb(tk, hh, WT * 0.9, u + o.w / 2 - tk / 2, y0 + hh / 2, zc); fb(tk * 0.7, hh, 0.04, u, y0 + hh / 2, zc);
         var glm = fm('glass').clone(); glm.side = THREE.DoubleSide; var gl = new THREE.Mesh(new THREE.PlaneGeometry(o.w - tk, hh - tk), glm); gl.position.set(u, y0 + hh / 2, zc); gl.userData.noPick = true; gl.userData.surf = oSurf; gr.add(gl); extras.push(gl);
         fb(o.w + 0.1, 0.03, 0.14, u, y0 - 0.015, -WT / 2 + 0.04);
+      } else if (o.vano){ // vano sin puerta (ej. a la cocina): solo el marco delgado, sin hoja; lo de atrás no se escaneó y no se dibuja
+        var vfm = fm('lac:#e9e6df'); fb(0.025, hh, WT, u - o.w / 2 + 0.0125, y0 + hh / 2, zc, vfm); fb(0.025, hh, WT, u + o.w / 2 - 0.0125, y0 + hh / 2, zc, vfm); if (hh < Hu - 0.05) fb(o.w, 0.025, WT, u, y0 + hh - 0.0125, zc, vfm);
       } else {
         fb(0.05, hh, WT, u - o.w / 2 + 0.025, y0 + hh / 2, zc); fb(0.05, hh, WT, u + o.w / 2 - 0.025, y0 + hh / 2, zc); fb(o.w, 0.05, WT, u, y0 + hh - 0.025, zc);
         var lfm = new THREE.Mesh(rboxGeo(o.w - 0.12, hh - 0.06, 0.04, 0.004), fm('wood:nogal')); lfm.position.set(u, y0 + (hh - 0.06) / 2, zc + 0.02); lfm.castShadow = true; lfm.receiveShadow = true; lfm.userData.noPick = true; lfm.userData.surf = oSurf; if (RL && RL.door) lfm.userData.realMat = realM(RL.door); gr.add(lfm); extras.push(lfm);
@@ -3915,7 +4113,10 @@ function rebuild3D(){
     T.grp.add(gr);
   }
   // plafón
-  var ceilG = new THREE.Group(); T.ceilG = ceilG; T.grp.add(ceilG);
+  var ceilG = new THREE.Group(); T.ceilG = ceilG;
+  if (S.slope){ // techo inclinado: el plafón (y todo lo que cuelga de él) se inclina igual que el techo real
+    var shG = new THREE.Group(), sl = S.slope; shG.matrixAutoUpdate = false; shG.matrix.set(1, 0, 0, 0, sl.b, 1, sl.c, sl.a - H, 0, 0, 1, 0, 0, 0, 0, 1); shG.add(ceilG); T.grp.add(shG);
+  } else T.grp.add(ceilG);
   var cm = threeMat(S.ceil, 'ceil'), cs = S.cs, PI0 = partInfo(S), ip = cs.type === 'cajillo' && !PI0 ? offsetPoly(S.pts, cs.width) : null, topY = H, k;
   function ceilMesh(geo, mat, y){ var mm = new THREE.Mesh(geo, mat); mm.position.y = y; mm.receiveShadow = false; tag(mm, {t: 'ceil'}); if (RL) mm.userData.realMat = realM(RL.ceil, '#eceae4'); ceilG.add(mm); return mm; }
   var LC = ledHex(cs.ledCol), LG = ledGlowHex(cs.ledCol), glowM = function(col, op, rgb){ var g = new THREE.MeshBasicMaterial({color: col, alphaMap: gradTex('lin'), transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2}); if (rgb === undefined ? cs.ledCol === 'rgb' : rgb) T.rgbMats.push(g); return g; };
@@ -4033,6 +4234,18 @@ function rebuild3D(){
       [1, -1].forEach(function(sd){ var q = new THREE.Mesh(quadGeo([[A1.x, hy, A1.y], [B1.x, hy, B1.y], [B1.x, hy + 0.3 * sd, B1.y], [A1.x, hy + 0.3 * sd, A1.y]]), gm2); q.renderOrder = 5; addW(q); });
     }
   });
+  // ceja de tablaroca arriba del muro decorativo (sigue la línea del techo)
+  Object.keys(S.wceja || {}).forEach(function(k){ var wi = +k, cj = S.wceja[k]; if (!cj || wi >= S.pts.length || !T.walls[wi]) return;
+    var we = edgeInfo(S.pts, wi), hw = wallHs(S, wi), d = cj.d || 0.2, hh = cj.h || 0.25, mid = (hw[0] + hw[1]) / 2;
+    var cb = new THREE.Mesh(new THREE.BoxGeometry(we.len, hh, d), threeMat('pared_blanco', 'wall')); cb.castShadow = true; cb.receiveShadow = true;
+    cb.position.set(we.mx + we.nx * d / 2, mid - hh / 2, we.my + we.ny * d / 2); cb.rotation.order = 'YXZ'; cb.rotation.y = Math.atan2(-we.uy, we.ux); cb.rotation.z = Math.atan2(hw[1] - hw[0], we.len);
+    tag(cb, {t: 'wall', i: wi}); T.grp.add(cb); T.walls[wi].extras.push(cb); });
+  // arbotantes: lámpara de muro con luz cálida hacia arriba y hacia abajo
+  arbOf(S).forEach(function(a){ if (!T.walls[a.wall]) return; var we = a.e, ry = Math.atan2(-we.uy, we.ux), px = we.a.x + we.ux * a.pos, pz = we.a.y + we.uy * a.pos;
+    var body = new THREE.Mesh(rboxGeo(0.1, 0.22, 0.09, 0.01), fm('met:negro')); body.position.set(px + we.nx * 0.065, a.h, pz + we.ny * 0.065); body.rotation.y = ry; body.castShadow = true; body.userData.noPick = true; T.grp.add(body); T.walls[a.wall].extras.push(body);
+    var gm3 = glowM(0xffc98a, 0.75, false), o = 0.02;
+    [[a.h + 0.11, a.h + 0.75], [a.h - 0.11, a.h - 0.75]].forEach(function(r){ var gx = we.ux * 0.14, gz = we.uy * 0.14, bx0 = px + we.nx * o, bz0 = pz + we.ny * o;
+      var q = new THREE.Mesh(quadGeo([[bx0 - gx, r[0], bz0 - gz], [bx0 + gx, r[0], bz0 + gz], [bx0 + gx * 1.8, r[1], bz0 + gz * 1.8], [bx0 - gx * 1.8, r[1], bz0 - gz * 1.8]]), gm3); q.renderOrder = 5; q.userData.noPick = true; q.userData.dsgOnly = true; T.grp.add(q); T.walls[a.wall].extras.push(q); }); });
   // muebles
   var NOSHADOW = {cuadro: 1, cortina: 1, trabe: 1, tapete: 1, muro: 1, ceja: 1};
   S.furn.forEach(function(f, idx){
@@ -4503,7 +4716,7 @@ function buildMeshClean(pos, idx, cls, info, frames){
 /* ================= ENLACE PARA EL CLIENTE (GitHub Pages, cifrado) =================
    El cuarto se sube cifrado; la llave va solo en el enlace (después del #), así que nadie que vea
    el repositorio puede abrirlo. El enlace funciona en WhatsApp: abre el navegador normal del cliente. */
-var VIS = {owner: 'chessco10-gif', repo: 'chessco10-gif.github.io', url: 'https://chessco10-gif.github.io/'}; // sitio de GitHub Pages que se publica solo
+var VIS = {owner: 'chessco10-gif', repo: 'chessco10-gif.github.io', url: 'https://visor.clcconstructora.com/'}; // GitHub Pages con dominio propio de CLC (visor.clcconstructora.com)
 function ghToken(){ try { return localStorage.getItem('clc.ghToken') || ''; } catch (e) { return ''; } }
 function setGhToken(t){ try { if (t) localStorage.setItem('clc.ghToken', t.trim()); else localStorage.removeItem('clc.ghToken'); } catch (e) {} }
 function b64url(u8){ var s = ''; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -4536,7 +4749,10 @@ async function shareLink(){
   try {
     var J = T.meshG && T.meshJ ? T.meshJ : null, LF = J && J.frames ? await lightFrames(J.frames, 800, 0.62) : null;
     var data = {S: JSON.parse(JSON.stringify(S)), mesh: J ? {format: 'clcmesh', version: J.version || 1, pos: J.pos, idx: J.idx, cls: J.cls, frames: LF} : null, date: Date.now()};
-    if (NATIVE){ nativePost({type: 'link', payload: JSON.stringify(data), viewer: SRC_HTML, ver: simpleHash(SRC_HTML), token: ghToken()}); return; } // en el iPhone lo cifra y lo sube la app (más confiable)
+    if (NATIVE){ var pl = JSON.stringify(data), mb = pl.length / 1048576; // en el iPhone lo cifra y lo sube la app (más confiable)
+      toast('Subiendo la propuesta (' + (mb < 1 ? '<1' : Math.round(mb)) + ' MB)' + (mb > 8 ? '. Con datos móviles puede tardar varios minutos; con wifi es más rápido.' : '…'));
+      clearTimeout(UI.linkTimer); UI.linkTimer = setTimeout(function(){ if (UI.linkBusy) linkFail('tarda'); }, Math.max(240, mb * 25) * 1000); // nunca se queda pegado en «Creando enlace…»
+      nativePost({type: 'link', payload: pl, viewer: SRC_HTML, ver: simpleHash(SRC_HTML), token: ghToken()}); return; }
     if (!window.crypto || !crypto.subtle) throw new Error('cifrado');
     var key = await crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, true, ['encrypt']), iv = crypto.getRandomValues(new Uint8Array(12));
     var ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv: iv}, key, new TextEncoder().encode(JSON.stringify(data))));
@@ -4555,17 +4771,20 @@ async function shareLink(){
   }
 }
 function linkFail(msg){
-  UI.linkBusy = false; renderDocSafe(); msg = String(msg || '');
-  if (msg === 'llave') toast('La llave no es válida, ya venció o no tiene permiso de escritura en el visor');
-  else if (/^github 404/.test(msg)) toast('No encuentro el visor de CLC en GitHub (chessco10-gif.github.io)');
+  clearTimeout(UI.linkTimer); UI.linkBusy = false; renderDocSafe(); msg = String(msg || '');
+  if (msg === 'tarda') toast('El enlace no terminó de subir (señal lenta). Vuelve a intentar con wifi; el diseño no se perdió.');
+  else if (msg === 'llave') toast('La llave no es válida, ya venció o no tiene permiso de escritura en el visor');
+  else if (/^github 404/.test(msg)) toast('No encuentro el visor de CLC (visor.clcconstructora.com)');
   else if (/^github 409/.test(msg)) toast('GitHub está ocupado con otro cambio. Intenta de nuevo en un minuto.');
   else if (/^github 422/.test(msg)) toast('GitHub rechazó el archivo (' + msg.slice(11, 80) + ')');
   else if (/^red/.test(msg) || /fetch/i.test(msg)) toast('Sin conexión con GitHub: ' + msg.replace(/^red: /, '').slice(0, 90));
   else toast('No se pudo crear el enlace: ' + msg.slice(0, 90));
 }
 window.clcLinkDone = function(r){
-  if (!r || !r.ok){ linkFail(r && r.error); return; }
-  var link = r.link; S.links = (S.links || []).concat([{u: link, t: Date.now()}]); dbSave();
+  clearTimeout(UI.linkTimer); // si llega tarde (después del aviso) y salió bien, igual se guarda y se comparte
+  if (!r || !r.ok){ if (UI.linkBusy) linkFail(r && r.error); return; }
+  var link = String(r.link || '').replace(/^https:\/\/[\w.-]+\.github\.io\//, VIS.url); // el cliente siempre ve el dominio de CLC
+  S.links = (S.links || []).concat([{u: link, t: Date.now()}]); dbSave();
   UI.lastLink = link; UI.linkBusy = false; renderDocSafe();
   shareText('Hola, te comparto la propuesta de CLC para ' + S.name + (S.obra ? ' (' + S.obra + ')' : '') + '. Ábrela aquí y recórrela en 3D: ' + link);
   toast('Enlace listo. Si es el primero, tarda 1 o 2 minutos en abrir.');
@@ -4636,7 +4855,7 @@ function surveyCard(){
     if (x.k === 'malla' && S.hasMesh) extra = NATIVE ? '<button class="btn sm p" data-act="rescan">' + (S.scanId ? 'Seguir escaneando' : 'Volver a escanear') + '</button>' : '';
     if (x.k === 'planta') extra = '<button class="btn sm" data-act="gotab" data-v="planta">Ver planta</button>';
     if (x.k === 'medidas') extra = '<span class="svinfo">' + S.pts.length + ' muros · ' + fmt(q.area) + ' m² · alto ' + fmt(S.H) + ' m</span><button class="btn sm" data-act="gotab" data-v="planta">Corregir</button>';
-    if (x.k === 'vanos') extra = '<span class="svinfo">' + S.ops.filter(function(o){ return o.type === 'puerta'; }).length + ' puertas · ' + S.ops.filter(function(o){ return o.type === 'ventana'; }).length + ' ventanas</span><button class="btn sm" data-act="gotab" data-v="planta">Revisar</button>' + (S.hasMesh && NATIVE ? '<button class="btn sm p" data-act="quickmerge">Completar con escaneo rápido</button>' : '');
+    if (x.k === 'vanos') extra = '<span class="svinfo">' + S.ops.filter(function(o){ return o.type === 'puerta' && !o.vano; }).length + ' puertas · ' + (S.ops.some(function(o){ return o.vano; }) ? S.ops.filter(function(o){ return o.vano; }).length + ' vano(s) sin puerta · ' : '') + S.ops.filter(function(o){ return o.type === 'ventana'; }).length + ' ventanas</span><button class="btn sm" data-act="gotab" data-v="planta">Revisar</button>' + (S.hasMesh && NATIVE && !S.meshOver ? '<button class="btn sm p" data-act="quickmerge">Completar con escaneo rápido</button>' : '') + (!S.hasMesh && NATIVE && S.src === 'scan' ? '<button class="btn sm p" data-act="meshover">Agregar malla para el 3D</button>' : '');
     if (x.k === 'estructura'){ var nmu = S.furn.filter(function(f){ return f.k === 'muro'; }).length, nce = S.furn.filter(function(f){ return f.k === 'ceja'; }).length;
       extra = '<span class="svinfo">' + nmu + ' muros · ' + nce + ' cejas · ' + nc + ' columnas · ' + nt + ' trabes</span><button class="btn sm" data-act="gotab" data-v="planta">Revisar</button>' + (S.hasMesh ? '<button class="btn sm p" data-act="replan">Rehacer planta con el escaneo</button>' : ''); }
     h += '<div class="svitem' + (C[x.k] ? ' ok' : '') + '"><button class="svchk" data-act="svchk" data-k="' + x.k + '" aria-pressed="' + !!C[x.k] + '">' + (C[x.k] ? '✓' : '') + '</button><div><b>' + x.n + '</b><p>' + x.d + '</p>' + (extra ? '<div class="svx">' + extra + '</div>' : '') + '</div></div>';
@@ -4703,7 +4922,7 @@ function scanRepHTML(){
   li.push('<li class="' + sf + '"><em>' + IC[sf] + '</em><span><b>Fotos</b> (color real)</span><small>' + R.fotos + ' fotos' + (sf === 'ok' ? '' : ' · pocas: algunas partes pueden salir sin su color') + '</small></li>');
   var all = R.walls.concat([{pct: R.piso}, {pct: R.techo}]), avg = Math.round(all.reduce(function(s, w){ return s + w.pct; }, 0) / all.length);
   var cnt = function(k){ return S.furn.filter(function(f){ return f.k === k; }).length; }, ops = function(t){ return S.ops.filter(function(o){ return o.type === t; }).length; };
-  var found = ops('puerta') + ' puertas · ' + ops('ventana') + ' ventanas · ' + cnt('muro') + ' muros divisorios · ' + cnt('ceja') + ' cejas · ' + cnt('columna') + ' columnas · ' + cnt('trabe') + ' trabes · ' + S.furn.filter(function(f){ return f.k === 'mod' && f.exist; }).length + ' clósets o repisas';
+  var nv = S.ops.filter(function(o){ return o.vano; }).length, found = (ops('puerta') - nv) + ' puertas · ' + (nv ? nv + ' vano(s) sin puerta · ' : '') + ops('ventana') + ' ventanas · ' + cnt('muro') + ' muros divisorios · ' + cnt('ceja') + ' cejas · ' + cnt('columna') + ' columnas · ' + cnt('trabe') + ' trabes · ' + S.furn.filter(function(f){ return f.k === 'mod' && f.exist; }).length + ' clósets o repisas';
   var sig = falta.length
     ? '<i>➜</i><div><b>QUÉ SIGUE</b><span>Toca <u>Seguir escaneando</u> y apunta a: ' + falta.slice(0, 6).join(', ') + (falta.length > 6 ? '…' : '') + '. Lo que ya está no se pierde. En la planta, los muros que faltan salen en naranja.</span></div>'
     : '<i>✓</i><div><b>QUÉ SIGUE</b><span>El escaneo agarró todo. Revisa los puntos de abajo y márcalos.</span></div>';
@@ -4830,6 +5049,7 @@ function onDesignClick(a, b){
   if (a === 'fin'){ finApply(b.dataset.cat, b.dataset.f); return true; }
   if (a === 'gotab'){ setTab(b.dataset.v); return true; }
   if (a === 'replan'){ if (!S.hasMesh){ toast('Este cuarto no tiene escaneo guardado'); return true; } replanFromMesh(); return true; } // sin confirm(): en la app del iPhone (WKWebView) confirm() siempre regresa "no"; se puede deshacer
+  if (a === 'meshover'){ try { localStorage.setItem('clcMeshOver', DB.cur + '|' + Date.now()); } catch (e) {} dbSave(); toast('Escanea con malla el mismo cuarto: la planta se queda del escaneo rápido y la malla solo es para el 3D'); nativePost({type: 'mesh'}); return true; }
   if (a === 'quickmerge'){ try { localStorage.setItem('clcQuickMerge', DB.cur + '|' + Date.now()); } catch (e) {} dbSave(); toast('Haz el escaneo rápido del mismo cuarto: sus puertas y ventanas se juntan con la malla'); nativePost({type: 'scan'}); return true; }
   if (a === 'rescan'){ if (!S.scanId) S.scanId = 'r' + Date.now().toString(36); UI.mergeNext = S.scanId; dbSave(); nativePost({type: 'mesh', resume: S.scanId}); return true; }
   if (a === 'svc'){ UI.svc = {id: b.dataset.id, walls: [], mat: null}; var s = svcGet(b.dataset.id); if (s && s.kind !== 'wall' && s.mats) UI.svc.mat = s.mats[0]; if (s && s.kind === 'wall') UI.svc.walls = [accentWall(S)]; renderSide(); return true; }
@@ -4943,7 +5163,7 @@ function famOf(cat, id){ var L = FINISH[cat], i; for (i = 0; i < L.length; i++) 
 function faceTitle(f){ return f.kind === 'p' ? 'Muro ' + f.label.slice(1) : 'Muro ' + f.label.slice(1) + ' · división, ' + faceSideName(S, f); }
 function surfState(s3){
   if ((s3.t === 'wall' && s3.key) || s3.t === 'face'){ var fc = faceByKey(S, s3.key); if (fc) return {cat: 'muro', cur: fc.mat, act: 'matwall', face: fc, title: faceTitle(fc) + '<small>' + fmt(fc.len) + ' m × ' + fmt(fc.h) + ' m</small>'}; }
-  if (s3.t === 'wall') return {cat: 'muro', cur: S.walls[s3.i] || 'pared_blanco', act: 'matwall', title: 'Muro ' + (s3.i + 1) + '<small>' + fmt(edgeInfo(S.pts, s3.i).len) + ' m × ' + fmt(S.H) + ' m</small>'};
+  if (s3.t === 'wall') return {cat: 'muro', cur: S.walls[s3.i] || 'pared_blanco', act: 'matwall', title: 'Muro ' + (s3.i + 1) + '<small>' + fmt(edgeInfo(S.pts, s3.i).len) + ' m × ' + wallHTxt(S, s3.i) + ' m</small>'};
   if (s3.t === 'floor') return {cat: 'piso', cur: S.floor, act: 'matfloor', title: 'Piso<small>' + fmt(quantities(S).area) + ' m²</small>'};
   return {cat: 'plafon', cur: S.ceil || 'plafon_blanco', act: 'matceil', title: 'Plafón<small>' + fmt(quantities(S).area) + ' m²</small>'};
 }
@@ -5004,14 +5224,14 @@ const QUIEN = { todos: 'Todos juntos', ...PUESTOS };
 const SUPLE = { encargado: 'oficial', pintor: 'oficial', electrico: 'oficial', oficial: 'encargado', ayudante: 'todos' };
 
 const INICIO = { t: 'Llegada, ' + PUNTO_ANTES.toLowerCase() + ' y protección del área', p: 'todos', f: 1.5,
-  c: 'Antes de mover nada, toma 4 fotos o más: cada muro, el techo, el piso y cualquier daño que ya esté (golpes, manchas, humedad). Enséñaselo al cliente: así queda claro que no fuimos nosotros. Luego cubre pisos y muebles con plástico y cinta. Sin estas fotos el panel no te deja subir avances. ⏱️ Cuenta el material contra la lista hoy mismo: lo que falte se pide ya, no el día que se necesita. Arma una mesa de corte cerca de donde se trabaja, con la luz y la extensión ahí.' };
+  c: 'Antes de mover nada, revisa el área con el cliente y señálale cualquier daño que ya esté (golpes, manchas, humedad): así queda claro que no fuimos nosotros. La foto general del área va en el paso 1; si hay un daño, agrégale una foto de cerca en el mismo envío. Luego cubre pisos y muebles con plástico y cinta. ⏱️ Cuenta el material contra la lista hoy mismo: lo que falte se pide ya, no el día que se necesita. Arma una mesa de corte cerca de donde se trabaja, con la luz y la extensión ahí.' };
 const FINAL = { t: 'Limpieza final, retiro de sobrantes y ' + PUNTO_DESPUES.toLowerCase(), p: 'todos', f: 2,
   c: 'Barre, aspira y saca plásticos, recortes y cajas. Toma las fotos del después desde los mismos lugares que las del antes. Revisa con el encargado que no quede nada pendiente, y hasta entonces llamen al cliente.' };
 
 /* v42 · método CLC de pasta (plafón y muro): malla en juntas de fábrica, papel en juntas cortas y esquinas de adentro,
    dos manos de Easy Set 45 el mismo día y una mano final muy delgada de Redimix. La unión con concreto lleva sellador flexible (zona sísmica) */
-const CINTA = 'Junta de fábrica (orilla larga, rebajada): cinta de malla y Easy Set 45 encima, apretando para que llene. Junta cortada y esquina de adentro: Easy Set, cinta de papel encima y aplánala. Tornillos: dos pasadas cruzadas. Mezcla solo lo que uses en 30 min. ⏱️ Cuando ya no se raye con la uña (1 a 2 h), raspa los bordos con la espátula, sin lijar (está dura pero húmeda y tapa la lija), y da la segunda mano de Easy Set el mismo día: la de 8 o 10 en juntas de fábrica, la de 10 en juntas cortadas. Donde la tabla toca muro, piso o techo de concreto: sin cinta ni pasta; esa unión lleva sellador acrílico pintable, porque con el movimiento del suelo la pasta se raja.';
-const FINAL_PASTA = 'Una sola mano final, muy delgada, de Redimix con la de 12: centrada en las juntas de fábrica, y en dos pasadas, una a cada lado, en las juntas cortadas (que quede abierta de 30 a 40 cm). Rebájalo con un chorrito de agua y pásalo casi raspando. Mientras más delgada, más rápido seca. Ventilador y a secar hasta el día siguiente.';
+const CINTA = 'Junta de fábrica (orilla larga, rebajada): cinta de malla y Easy Set 45 encima, apretando para que llene. Junta cortada y esquina de adentro: Easy Set, cinta de papel encima y aplánala. Tornillos: dos pasadas cruzadas. Mezcla solo lo que uses en 30 min. ⏱️ Cuando ya no se raye con la uña ni se perfore al apretarla (1 a 2 h), raspa los bordos con la cuña o la llana, sin lijar (está dura pero húmeda y tapa la lija), y da la segunda mano de Easy Set el mismo día, un poco más aguada: la de 8 o 10 en juntas de fábrica, la de 10 en juntas cortadas. Donde la tabla toca muro, piso o techo de concreto: sin cinta ni pasta; esa unión lleva sellador acrílico pintable, porque con el movimiento del suelo la pasta se raja.';
+const FINAL_PASTA = 'Una sola mano final, muy delgada, de Ready-Mix con la llana de 12": centrada en las juntas de fábrica, y en dos pasadas, una a cada lado, en las juntas cortadas (que quede abierta de 30 a 40 cm). Rebájalo con un chorrito de agua y pásalo casi raspando. Mientras más delgada, más rápido seca. Ventilador y a secar hasta el día siguiente.';
 /* v42 · lijado de la mano final de Redimix con la rotorbital grande (muro y plafón) y las esquinas con la multiherramienta: ya no se lija a mano junto al concreto */
 const LIJA = 'Lija solo cuando la pasta esté blanca y pareja: si hay manchas grises, sigue húmeda y tapa la lija. ⏱️ Lo plano, con la lijadora rotorbital grande y lija de grano 120 a 150: muévela siempre, pareja y sin apretar; si se detiene en un lugar hace hoyo o rompe el papel. Esquinas, orillas junto al muro o al techo y alrededor de cajas: con la multiherramienta DeWalt, que cuida las manos del concreto y del texturizado. Pon una lámpara de lado para ver las ondas. Cubrebocas, lentes y, si la lijadora tiene, la aspiradora conectada. ⏱️ Antes de pintar, sella las uniones con el concreto con sellador acrílico pintable (nunca pasta ni silicón): cinta masking a los dos lados, sellador, alísalo con el dedo mojado y quita la masking en ese momento. Así queda pintado con todo.';
 /* v42 · esquinero vinílico asentado en Easy Set: no se oxida con el salitre de la costa y no lleva clavos */
@@ -5045,7 +5265,7 @@ const PLANTILLAS = {
     { t: 'Trazo del muro a plomo y escuadra en piso y techo', p: 'oficial', f: 1, r: 60, a: 'Descargar y acomodar material; contar contra la lista',
       c: 'Marca en el piso y en el techo dónde va el muro, con puertas y ventanas, como dice el plano. Antes de fijar, revisa la escuadra: 3 m de un lado, 4 m del otro, y la diagonal debe dar 5 m.' },
     { t: 'Canal de piso y techo, postes a cada 61 cm', p: 'todos', r: 18, a: 'Cortar postes a la medida contra un tope fijo',
-      c: 'Fija el canal a cada 60 cm y a 5 cm de cada punta: en concreto sin loseta, con la pistola de fulminante; sobre loseta o en block, con taquete y rotomartillo. Mide los postes desde donde arranca la primera hoja, a cada 61 cm: así cada junta cae en un poste. Cada poste derecho: revísalo con el nivel. Usa el canal del grueso que dice el plano (4.1, 6.35 o 9.2). Corta todos los postes iguales de una vez, con uno de molde.' },
+      c: 'Fija el canal a cada 60 cm y a 5 cm de cada punta: en concreto sin loseta, con la pistola de fulminante; sobre loseta o en block, con taquete y rotomartillo. Mide los postes desde donde arranca la primera hoja, a cada 61 cm: así cada junta cae en un poste. Cada poste derecho: revísalo con el nivel. Usa el canal del grueso que dice el plano (4.1, 6.35 o 9.2). Si el muro lleva tablacemento: canal y poste calibre estructural, y postes a cada 40.6 cm (no a 61). Corta todos los postes iguales de una vez, con uno de molde.' },
     { t: 'Refuerzos para muebles, puertas e instalaciones', p: 'oficial', f: 1.5,
       c: 'Donde se va a colgar un mueble, una tele o una repisa, pon refuerzo de madera o poste doble. Toma foto de dónde quedó, para encontrarlo después.' },
     { t: 'Instalaciones dentro del muro', p: 'electrico', f: 2,
@@ -5069,22 +5289,78 @@ const PLANTILLAS = {
   ],
   'PVC mármol / lambrín': [
     INICIO,
+    /* v54 · método CLC (11 dic 2026): arrancar en la esquina más a plomo, tope de 2.44 desde el punto MÁS ALTO del piso,
+       niveladores de loseta en cada unión, cinta al final. Muro: hasta 1 cm no se toca; de 1 a 1.5 cm se corrige solo ese punto; más de 1.5 cm se avisa.
+       Los t (títulos) y el orden no cambian: el avance guardado de las obras se queda. */
     { t: 'Revisar el muro: plano, seco y firme', p: 'oficial', f: 1, a: 'Descargar piezas sin rayarlas; acomodar por tono',
-      c: 'Revisa con la regla que el muro esté plano. ¿Tiene humedad o está flojo? Avisa antes de pegar: el PVC no quita la humedad, la esconde, y luego se despega. Huecos, grietas y escalones de más de 1 mm se rellenan con Easy Set y se raspan a ras; nunca con silicón, porque el pegamento no pega encima. No hace falta empastar todo el muro.' },
-    { t: 'Trazo, niveles y acomodo de piezas', p: 'oficial', r: 60, c: 'Empieza por el centro o por el lado que más se ve. Acomoda las piezas antes de pegar, para que las vetas del mármol casen: en los muros la veta va hacia arriba. Escribe en el plástico de cada pieza su número del acomodo y una flecha ↑ de la veta.' },
+      c: 'Pon el láser vertical a unos 5 cm del muro y mide del rayo al muro arriba, en medio y abajo, a cada placa. Resta la medida más corta a la más larga. Hasta 1 cm no se toca. De 1 a 1.5 cm, corrige solo el punto que sobresale o se hunde con Easy Set. Más de 1.5 cm, flojo o con humedad: foto y avisa a CLC antes de pegar.',
+      que: 'Saber si el muro aguanta la placa tal como está, antes de pegar nada.',
+      nec: 'láser de líneas, cinta métrica, nivel largo, espátula, Easy Set y el teléfono para fotos.',
+      det: ['Pon el **láser vertical** a unos 5 cm del muro, paralelo a él. Mide del rayo al muro **arriba, en medio y abajo**, en el lugar de cada placa. Apunta las medidas.',
+        'Resta la medida **más corta** (lo que más sobresale) a la **más larga** (lo que más se hunde). Esa diferencia es lo que se mide, aunque lo de arriba esté más metido que lo de abajo.',
+        'Hasta **1 cm** de diferencia: no hagas nada. El pegamento y los niveladores lo absorben.',
+        'De **1 a 1.5 cm** en un solo punto (un bordo, un escalón, un hueco): rebaja el bordo o rellena el hueco **solo ahí** con Easy Set y ráspalo a ras. No empastes todo el muro.',
+        '🆘 Más de **1.5 cm** de diferencia, aplanado flojo o que suena hueco: no pegues. Toma foto con el láser y la cinta puestos y avisa a CLC.',
+        '🆘 Humedad (mancha oscura, salitre, pintura que se pela): no pegues. El PVC no quita la humedad, la tapa, y luego se despega. Foto y avisa.',
+        'Nunca rellenes con silicón: el pegamento no agarra encima.'],
+      rev: ['Mediste contra el láser en todo el muro (arriba, en medio y abajo), no solo en un lugar.', 'Lo que pasaba de 1 cm ya quedó corregido o avisado.'],
+      mal: ['Si al medir otra vez contra el láser sigue habiendo más de 1.5 cm de diferencia: no sigas, avisa a CLC con foto.'] },
+    { t: 'Trazo, niveles y acomodo de piezas', p: 'oficial', r: 60,
+      c: 'Arranca en la esquina más a plomo. Marca 122 cm (ancho de la placa) a plomo con el láser. Busca el punto MÁS ALTO del piso y desde ahí marca 2.44 m con el láser y el tiralíneas: es el tope de todas las placas. Acomoda las piezas por número con la veta hacia arriba.',
+      que: 'Dejar marcado dónde va la primera placa y la altura de todas, para pegar sin cortes de más.',
+      nec: 'nivel, láser de líneas, tiralíneas, cinta métrica, lápiz o plumón y el acomodo de placas de esta obra.',
+      det: ['Pon el nivel en las dos esquinas del muro. Si el muro es muy grande, compara también los muros de los lados. **Arranca en la esquina que esté más a plomo**: así la primera placa no se corta.',
+        'En lambrín, usa el ancho y el largo de la tablilla en lugar de 122 cm y 2.44 m.',
+        'Desde esa esquina mide **122 cm** (el ancho de la placa) hacia el lado donde vas a avanzar. Marca ahí una línea a plomo con el láser: es la orilla de la primera placa.',
+        'Busca el **punto más alto del piso** a lo largo del muro. Con el láser en horizontal, mide del láser al piso en varios puntos: donde salga la medida **más corta**, ahí está lo más alto.',
+        'Desde ese punto mide **2.44 m** hacia arriba y marca esa altura con el láser y el tiralíneas en todo el muro. Es el **tope de arriba de todas las placas**.',
+        '⏱️ ¿Por qué desde lo más alto? Si mides desde un punto bajo, la placa que caiga en lo alto no cabe y hay que recortarla, y luego emparejar las de al lado. Esto es perder tiempo. Abajo, donde el piso baja, el hueco lo tapa el remate.',
+        'Quita el láser si estorba. Si hay espacio, déjalo puesto.',
+        'Acomoda las placas en el piso en el orden en que se pegan, con la **veta hacia arriba**. Escribe en el plástico de cada una su número del acomodo y una flecha ↑.'],
+      rev: ['La primera línea está a plomo y a 122 cm de la esquina.', 'La raya de 2.44 m sale del punto más alto del piso y se ve en todo el muro.', 'Cada placa tiene su número y su flecha.'],
+      mal: ['Si la esquina de arranque no está a plomo, pasa a la otra esquina. Si ninguna está a plomo, traza la línea de 122 a plomo con el láser y corta solo la primera placa.'] },
     { t: 'Instalación de piezas', p: 'todos', r: 12, a: 'Cortes con la cortadora de tiras y aplicación de adhesivo',
-      c: 'Placa PVC: corta las tiras con la cortadora de tiras (la de tablaroca), a lo largo de la placa, y luego cada pieza con cúter y escuadra; es mucho más rápido que con regla. En una esquina de afuera, las dos caras salen de la misma tira, una tras otra, para que la veta siga. Pega cada pieza donde dice su número. Pegamento en cordones parados, no en puntitos. Deja la junta que pide la pieza. No quites el plástico hasta el final.' },
-    { t: 'Remates, esquinas y molduras', p: 'oficial', r: 30, c: 'Cortes a 45°, limpios. Lija la orilla del corte.' },
-    { t: 'Sellado de juntas', p: 'oficial', r: 40, c: 'Silicón del color de la pieza. Limpia lo que sobre en ese momento.' },
+      c: 'Primera placa en la línea de 122 y con la orilla de arriba en la raya de 2.44; nivélala. Cada placa nueva lleva niveladores de loseta en la unión, varios por unión. Pegamento: cordones de No Más Clavos y unos puntos de Duretán para que agarre rápido. Cortes con la cortadora de tiras. Mide siempre el ancho contra la raya. No quites el plástico.',
+      que: 'Pegar todas las placas parejas, a plomo y a la misma altura, con los menos cortes posibles.',
+      nec: 'placas numeradas, No Más Clavos (Fix), Duretán en salchicha y sus pistolas, niveladores de loseta (clips y cuñas), nivel, cortadora de tiras, cúter, escuadra y cinta métrica.',
+      det: ['Pegamento: **No Más Clavos en cordones parados** (de arriba a abajo), a cada 30 cm, y entre los cordones **puntos de Duretán** (uno cada palmo, más en las orillas). El Duretán agarra rápido y detiene la placa; el No Más Clavos da tiempo de acomodarla.',
+        'Pega la **primera placa** con su orilla sobre la línea de 122 y su orilla de arriba **en la raya de 2.44**. Revísala con el nivel antes de que agarre.',
+        'Trae la segunda placa y mete **niveladores de loseta** en la unión, igual que con loseta. Como la placa es más flexible, pon **varios por unión** (uno cada 40 o 50 cm) hasta que las dos caras queden parejas al pasar la mano.',
+        'Sigue igual con las demás. **Mide siempre el ancho de cada placa** contra la raya, para que no se vaya corriendo.',
+        '⏱️ Haz los **menos cortes posibles**: no hagas saques para seguir las curvas del muro. Lo que sea de hasta 1 cm lo absorben el pegamento y los niveladores.',
+        'Cortes: las tiras con la **cortadora de tiras** (la de tablaroca), a lo largo de la placa, y luego cada pieza con cúter y escuadra. En una esquina de afuera, las dos caras salen de la misma tira para que la veta siga.',
+        'No quites el plástico de la cara hasta el final.'],
+      rev: ['Todas las placas tienen la orilla de arriba en la raya de 2.44.', 'Al pasar la mano por las uniones no hay escalón.', 'Cada placa está donde dice su número.'],
+      mal: ['Si una unión queda con escalón, agrega niveladores ahí antes de que seque el pegamento.', 'Si una placa se va de plomo, despégala y vuelve a pegarla mientras el pegamento está fresco.'] },
+    { t: 'Remates, esquinas y molduras', p: 'oficial', r: 30,
+      c: 'Deja secar el pegamento (12 a 24 h), o lo que diga el bote. Quita los niveladores. Esquinas y remates a tope, sin corte a 45° ni perfil. Si una junta quedó cerrada o chueca, ábrela con el disco de la cortadora inalámbrica. Pon dos tiras de masking de 2" en cada unión y en las orillas con piso, techo y muros (canto cortado a 3 a 5 mm, pared a 5 mm, canto de fábrica al ras), listo para sellar.',
+      que: 'Terminar orillas y uniones para que no se vea ningún corte.',
+      nec: 'cinta masking de 2" blanca (o azul), cúter, escuadra, lija fina y cortadora inalámbrica con disco.',
+      det: ['Deja secar el pegamento (12 a 24 h), o lo que diga el bote. Antes de eso no muevas los niveladores.',
+        'Quita los niveladores con cuidado, sin rayar la placa.',
+        'Esquinas y remates **a tope**, sin corte a 45° ni perfil. Lija la orilla del corte.',
+        'Si una junta quedó **cerrada o chueca**, ábrela con el **disco de la cortadora inalámbrica** antes de encintar.',
+        'Pon **dos tiras de cinta masking de 2"** en cada unión: una en la placa y otra en la superficie de junto (piso, techo, muro o la otra placa). En un canto cortado, la tira va a **3 a 5 mm** de la orilla; en la pared, a **5 mm**; en un canto de fábrica, al ras. Deja libre solo la raya que se va a sellar.'],
+      rev: ['No queda ningún nivelador puesto.', 'Todas las uniones y orillas tienen su masking a los dos lados.'] },
+    { t: 'Sellado de juntas', p: 'oficial', r: 40,
+      c: 'Entre las dos masking, sellador o silicón del color de la placa. Alísalo con el dedo mojado en agua con jabón y quita la masking en ese momento, con el silicón fresco. Al final quita el plástico de las placas.',
+      que: 'Cerrar las juntas para que no entre agua ni polvo, y entregar limpio.',
+      nec: 'silicón o sellador del color de la placa, pistola, agua con jabón, trapo limpio y bolsa para la masking.',
+      det: ['Aplica el silicón o sellador del color de la placa **entre las dos masking**, en un solo cordón parejo.',
+        'Alísalo con el **dedo mojado en agua con jabón**, de una pasada.',
+        'Quita la masking **en ese momento**, con el silicón fresco, jalando hacia afuera. Si esperas a que seque, se arranca el sellado.',
+        'Al final, quita el plástico de todas las placas y revisa que no queden rayones.'],
+      rev: ['La raya de silicón quedó derecha y sin embarrar la placa.', 'No queda masking puesta.', 'Ya no tienen plástico.'] },
     FINAL
   ],
   'Impermeabilización': [
     INICIO,
-    { t: 'Limpieza a fondo de la azotea', p: 'todos', r: 120, c: 'Quita el impermeabilizante viejo que esté suelto, la tierra y las hojas. Revisa que las bajadas de agua corran.' },
-    { t: 'Resanes de grietas y chaflanes', p: 'oficial', r: 80, s: 1, a: 'Destapar y limpiar bajadas de agua', c: 'Abre cada grieta en V antes de resanar. Haz chaflán (media caña) en todos los pretiles.' },
-    { t: 'Primario', p: 'todos', r: 150, s: 1, c: 'Cubre todo, sin dejar charcos. Si va a llover, no se aplica: revisa el clima antes.' },
-    { t: 'Primera capa con malla en puntos críticos', p: 'todos', r: 80, s: 1, c: 'Malla en grietas, pretiles y bajadas. Pon lo que dice la cubeta por m², ni menos.' },
-    { t: 'Segunda capa en sentido cruzado', p: 'todos', r: 90, c: 'Cruzada a la primera, para que no queden poros.' },
+    /* v54 · método CLC (11 dic 2026). Mismos 5 pasos de antes en número: el avance guardado se queda en su lugar */
+    { t: 'Lavado de la losa e inspección', p: 'todos', r: 120, c: 'Lava toda la losa: quita tierra, hojas y el impermeabilizante viejo que esté suelto. Revisa que las bajadas de agua corran. Con la losa limpia, recórrela y marca con gis cada grieta, sobre todo las profundas. Foto de cada una.' },
+    { t: 'Grietas: abrir hasta la raíz y rellenar', p: 'oficial', r: 80, s: 1, a: 'Destapar y limpiar bajadas de agua', c: 'Con la pulidora, agranda cada grieta profunda hasta llegar a la raíz. Lávala y quita el polvo. Rellénala con cemento plástico Sika, apretando con la espátula, y deja secar.' },
+    { t: 'Lechada de preparación', p: 'todos', r: 150, s: 1, c: 'Ya seco el cemento plástico, da una lechada: impermeabilizante diluido con bastante agua, en toda la losa, para que penetre y prepare. Si va a llover, no se aplica: revisa el clima antes.' },
+    { t: 'Primera mano de impermeabilizante', p: 'todos', r: 80, s: 1, c: 'Sobre la lechada seca. Pon lo que dice la cubeta por m², ni menos. Deja secar lo que diga la cubeta.' },
+    { t: 'Segunda mano en sentido cruzado', p: 'todos', r: 90, c: 'Cruzada a la primera, para que no queden poros.' },
     FINAL
   ],
   otro: [
@@ -5245,7 +5521,7 @@ function hojaTabla(S, cfg, solo) {
     let resta = HOJA.w;
     chicas.forEach(t => { const pon = t.w + C.extra; pasos.push({ pon, saca: t, txt: 'Cortador en ' + cm1(pon) + ' cm → tira de ' + cm1(t.w) + ' cm' }); resta -= t.w; });
     if (grande) {
-      /* v49 · regla de Javier: tira de más de 61 = se corta lo que sobra (lo que queda de la hoja − la tira) + 2 mm de la máquina; lo que queda es la tira exacta */
+      /* v49 · regla CLC: tira de más de 61 = se corta lo que sobra (lo que queda de la hoja − la tira) + 2 mm de la máquina; lo que queda es la tira exacta */
       const sobra = resta - grande.w, quita = sobra + C.extra;
       if (sobra > 0.004) pasos.push({ pon: quita, sobra: true, txt: 'Cortador en ' + cm1(quita) + ' cm → esa tira sale de sobra (guárdala); lo que queda es la tira de ' + cm1(grande.w) + ' cm' });
       else pasos.push({ pon: 0, txt: 'Lo que queda de la hoja (' + cm1(resta) + ' cm) es la tira de ' + cm1(grande.w) + ' cm: no se corta' });
@@ -5509,7 +5785,7 @@ function piezasDe(f) {
     add('div', s === 0 ? 'Costado izquierdo' : s === M.length ? 'Costado derecho' : 'División ' + s, cx - TD / 2, cx + TD / 2 - (s === 0 ? qL : 0), vy0, vy1, 0, D, { s });
     if (s === M.length) P[P.length - 1].x0 += qR, P[P.length - 1].x1 = W;
   }
-  /* v42 · Javier: la tapa se SIENTA encima de las patas (metal sobre metal), no entre ellas colgada de tornillos.
+  /* v42 · CLC: la tapa se SIENTA encima de las patas (metal sobre metal), no entre ellas colgada de tornillos.
      Un solo marco de la cara de afuera de un costado a la del otro (o hasta el muro si va pegado). Al techo sigue entre las patas. */
   const sobre = tabla && !alTecho;
   if (sobre) add('tapa', 'Tapa (techo del mueble)', eL, W - eR, top0, H, 0, D, { sa: 0, sb: M.length, sobre: true });
@@ -5720,7 +5996,11 @@ function apoyosDe(p, G, c) {
   return r;
 }
 const cxdDe = (G, s) => Math.min(G.W - G.TD / 2, Math.max(G.TD / 2, G.xs[s]));
+/* v54 · CLC (11 dic 2026): todo lo que lleve tablacemento va en calibre estructural y con postes a cada 40.6 cm; tablaroca y RH a 61 */
+const sepDe = f => (f && f.forro === 'permabase' ? 0.406 : 0.61);
+const sepTxt = f => (f && f.forro === 'permabase' ? '40.6' : '61');
 function bastidor(p, G, f) {
+  const SEP = sepDe(f);
   const TD = G.TD, c = ALMA[G.canal] || 0.041, pvc = acabDe(f) === 'pvc', eFr = ESP + (pvc ? ESP_PVC : 0);
   const h = p.y1 - p.y0, d = p.z1 - p.z0, dm = d - eFr, n = G.xs.length - 1;
   const ext = p.tipo === 'div' && /Costado/.test(p.nombre), alMuro = ext && (/izquierdo/.test(p.nombre) ? G.eL : G.eR) === 0;
@@ -5729,7 +6009,7 @@ function bastidor(p, G, f) {
        Si el lavabo va a tope de ese lado, ese costado termina abajo del metal de la tapa y la tapa se apoya encima */
     const aTapa = Math.abs(p.y1 - G.H) < 0.005, bajo = aTapa && G.bajo && G.bajo[p.s];
     const hm = aTapa ? G.H - G.eT - (bajo ? c : 0) : h;
-    const nPost = 2 + Math.max(0, Math.ceil(dm / 0.61) - 1), lp = hm - 0.01;
+    const nPost = 2 + Math.max(0, Math.ceil(dm / SEP) - 1), lp = hm - 0.01;
     const ap0 = apoyosDe(p, G, c), apoyos = ap0.filter(y => y + ALA / 2 <= p.y0 + hm - 0.03), lApoyo = Math.max(0.05, (dm - nPost * ALA) / (nPost - 1)), nApoyo = apoyos.length * (nPost - 1);
     apoyos.tubos = ap0.tubos; apoyos.comp = ap0.comp;
     /* v34 · forro DESPUÉS de todo el metal: por dentro, la tabla va en tramos entre el cielo de la tapa y cada plancha */
@@ -5749,7 +6029,7 @@ function bastidor(p, G, f) {
     return { canal: 2 * dm, poste: nPost * lp + nApoyo * lApoyo, nPost, nCanal: 2, lCanal: dm, lPoste: lp, hm, dm, apoyos, nApoyo, lApoyo, bajo,
       caras, canto: [(aTapa ? G.H : h) + pisoX, c + (alMuro ? 1 : 2) * ESP + escM, alMuro ? 1 : 2], pisoX, escM, ext: ext && !alMuro, alMuro };
   }
-  /* v42 · tapa SENTADA encima de las patas (Javier): de la cara de afuera de un costado a la del otro.
+  /* v42 · tapa SENTADA encima de las patas (CLC): de la cara de afuera de un costado a la del otro.
      Travesaños: 1) a cada lado del corte del lavabo; 2) uno sentado sobre cada pata, al ras de su cara de adentro
      (división: al centro), y se atornilla hacia abajo; 3) junto a cada cara de pata, separado el grueso de la tabla
      (la tabla de la pata se pone primero y sube hasta la tapa), para atornillar la orilla del cielo; 4) a cada 61 cm. */
@@ -5762,7 +6042,7 @@ function bastidor(p, G, f) {
     /* si choca con el del lavabo, se corre dentro de la pata (sigue sentado sobre ella) */
     patas.forEach(([m0, m1, t]) => { const lo = R(m0), hi = R(m1) - ALA, pref = t === 'izq' ? hi : t === 'der' ? lo : (lo + hi) / 2;
       const x = [pref, lo, hi].find(z => !choca(z)); if (x != null) T.push({ x, k: 'pata' }); });
-    /* el del cielo: si choca con el del lavabo, ese mismo agarra el cielo (lavabo a ras del muro, decisión de Javier) */
+    /* el del cielo: si choca con el del lavabo, ese mismo agarra el cielo (lavabo a ras del muro, decisión de CLC) */
     const cielos = [];
     for (let j = 0; j < patas.length - 1; j++) {
       const a = patas[j][1], b = patas[j + 1][0]; cielos.push([a + ESP, b - ESP]);
@@ -5781,7 +6061,7 @@ function bastidor(p, G, f) {
       const t = T[i + 1]; if (!t) return;
       const g0 = u.x + ALA, gap = t.x - g0;
       if (huecos.some(hh => g0 >= hh[0] - 0.001 && t.x <= hh[1] + 0.001)) return;
-      const k = Math.max(0, Math.ceil(gap / 0.61) - 1);
+      const k = Math.max(0, Math.ceil(gap / SEP) - 1);
       for (let j = 1; j <= k; j++) { trav.push(g0 + gap * j / (k + 1) - ALA / 2); travK.push('medio'); }
     });
     const ord = trav.map((x, i) => i).sort((i, j) => trav[i] - trav[j]), lt = dm - 0.01, cantoH = c + 2 * ESP;
@@ -5814,7 +6094,7 @@ function bastidor(p, G, f) {
       const t = lim[i + 1]; if (!t) return;
       const g0 = u.x + ALA, gap = t.x - g0;
       if (huecos.some(hh => g0 >= hh[0] - 0.001 && t.x <= hh[1] + 0.001)) return;
-      const k = Math.max(0, Math.ceil(gap / 0.61) - 1);
+      const k = Math.max(0, Math.ceil(gap / SEP) - 1);
       for (let j = 1; j <= k; j++) trav.push(g0 + gap * j / (k + 1) - ALA / 2);
     });
     trav.sort((u, w) => u - w);
@@ -5822,7 +6102,7 @@ function bastidor(p, G, f) {
     const [ma, mb] = p.mod ? carasMetal(G, p.mod - 1) : carasMetal({ ...G, xs: [G.xs[0], G.xs[n]] }, 0);
     fa = ma + HOLG / 2; Lm = mb - ma - HOLG; carasL = mb - ma;
   }
-  const nTrav = trav ? trav.length : 2 + Math.max(0, Math.ceil(Lm / 0.61) - 1);
+  const nTrav = trav ? trav.length : 2 + Math.max(0, Math.ceil(Lm / SEP) - 1);
   const lt = dm - 0.01; /* horizontal: escalera de 2 canales y travesaños de poste */
   /* canto del frente: del ancho del hueco terminado. Tapa: cielo + metal + tabla de arriba (al techo, sin tabla y sin esquinero arriba) */
   const cantoH = p.tipo === 'tapa' ? c + ESP + (G.alTecho ? 0 : ESP) : c + 2 * ESP;
@@ -5851,7 +6131,7 @@ function planoCorte(tiras) {
   });
   return hojas.map(h => h.cols.flatMap(c => c.items));
 }
-/* v49 · placa PVC siguiendo la veta (Javier, 11 dic 2026). La placa se corta en tiras a lo largo con la cortadora de tiras
+/* v49 · placa PVC siguiendo la veta (CLC, 11 dic 2026). La placa se corta en tiras a lo largo con la cortadora de tiras
    (la de tablaroca) y cada tira se corta en piezas, una tras otra. La veta corre a lo largo de la tira, así que:
    - lo vertical (costados, fondos, muros) va con la veta hacia arriba; lo horizontal (planchas), a lo largo del mueble;
    - cadenas: piezas que se ven juntas salen de la MISMA tira, en orden. Primero la cara de afuera del costado y, de lo
@@ -5913,7 +6193,7 @@ function cortesPlaca(items) {
     if (t.w >= HOJA.w - 0.001) pasos.push('Placa entera a lo ancho (' + cm1(HOJA.w) + ' cm): no lleva tira. Corta de un extremo las piezas ' + nums + '.');
     else if (!ancha) { pasos.push('Cortadora en ' + cm1(t.w + K) + ' cm → tira de ' + cm1(t.w) + ' cm. Córtala de un extremo al otro: piezas ' + nums + '.'); resta -= t.w; }
     else {
-      /* regla de Javier: más de 61 → cortadora en (lo que queda − la tira) + 2 mm; lo que queda es la tira exacta */
+      /* regla CLC: más de 61 → cortadora en (lo que queda − la tira) + 2 mm; lo que queda es la tira exacta */
       const sobra = resta - t.w;
       if (sobra > 0.004) pasos.push('Cortadora en ' + cm1(sobra + K) + ' cm (' + cm1(resta) + ' − ' + cm1(t.w) + ' + 0.2 de la máquina) → esa tira sale de sobra (guárdala).');
       pasos.push('Lo que queda es la tira de ' + cm1(t.w) + ' cm. Córtala de un extremo al otro: piezas ' + nums + '.');
@@ -5991,8 +6271,8 @@ function fichaDe(f) {
   if (clc) {
     const nombreCanal = CANALES[G.canal][0], tC = tramosDe(serie.filter(s => s.mt === 'Canal')).length, tP = tramosDe(serie.filter(s => s.mt === 'Poste')).length;
     mat.push([FR.hoja, hojas.length, 'hojas', fm(m2) + ' m² de forro (incluye cantos)']);
-    mat.push(['Canal de ' + nombreCanal + (pb ? ' galvanizada' : ''), tC, 'tramos de 3.05 m', fm(canal) + ' m, según el acomodo de cortes']);
-    if (poste > 0) mat.push(['Poste de ' + nombreCanal + (pb ? ' galvanizado' : ''), tP, 'tramos de 3.05 m', fm(poste) + ' m · ' + nPost + ' piezas, según el acomodo de cortes']);
+    mat.push(['Canal de ' + nombreCanal + (pb ? ' calibre estructural' : ''), tC, 'tramos de 3.05 m', fm(canal) + ' m, según el acomodo de cortes']);
+    if (poste > 0) mat.push(['Poste de ' + nombreCanal + (pb ? ' calibre estructural' : ''), tP, 'tramos de 3.05 m', fm(poste) + ' m · ' + nPost + ' piezas, según el acomodo de cortes']);
     const nEnt = metal.filter(x => x.tipo === 'ent' || x.tipo === 'zap').length;
     if (nEnt) mat.push(['Tornillo de 1 5/8" (entrepaño a la división, a través de la tabla)', Math.ceil(nEnt * 8 / 50) * 50, 'pzas', '4 por lado de cada entrepaño, al travesaño de apoyo del costado o división']);    const lavs = G.lavs || [];
     if (lavs.length) {
@@ -6021,8 +6301,8 @@ function fichaDe(f) {
     }
     if (pvc) {
       mat.push(['Placa PVC 1.22 × 2.44', placasDeVeta().length, 'placas', fm(m2Pvc) + ' m² en planchas, lados, fondos y cantos (sin cielos)']);
-      mat.push(['Adhesivo para placa PVC', Math.max(1, Math.ceil(m2Pvc / 1.5)), 'cartuchos', '']);
-      mat.push(['Perfil esquinero para placa PVC', Math.ceil(esq / 2 / 2.9), 'tramos', fm(esq / 2) + ' m de cantos del frente, o corte a 45°']);
+      mat.push(['No Más Clavos (Fix), adhesivo para placa PVC', Math.max(1, Math.ceil(m2Pvc / 1.5)), 'cartuchos', 'cordones'], ['Duretán en salchicha', Math.max(1, Math.ceil(m2Pvc / 4)), 'salchichas', 'puntos de agarre rápido']);
+      mat.push(['Cinta masking 2"', Math.max(1, Math.ceil(esq * 2 / 50)), 'rollos', 'dos tiras en cada remate; esquinas a tope, sin perfil ni corte a 45°']);
       mat.push(['Silicón del color de la placa', Math.max(1, Math.ceil(esq / 6)), 'cartuchos', 'remates con muro, piso y cielos']);
     } else if (acab === 'pintura') mat.push([pb ? 'Sellador y pintura de esmalte (zona húmeda)' : 'Sellador y pintura', fm(m2), 'm²', 'dos manos']);
     else mat.push([{ wpc: 'Lambrín', lambrin: 'Panel PVC' }[acab] || 'Recubrimiento', fm(m2), 'm²', 'recubrimiento sobre el forro']);
@@ -6094,7 +6374,7 @@ const MURO_CHUECO = { t: 'Si el muro no está derecho', l: [
   'Muro del **costado** chueco: la pata va derecha de todos modos. El hueco que queda entre la pata y el muro queda escondido detrás de la tabla de adentro.',
   'Ese hueco solo se ve de frente y arriba: ahí lo tapan la tira del canto y la tabla de arriba, que se recortan a la forma del muro (paso de los cantos) y luego sellador acrílico.',
   '⚠️ Nunca pasta en esa unión: el mueble y el muro se mueven distinto y en un temblor se raja.'] };
-/* v42 · muro de tablaroca (obra del Consultorio Osvaldo): el método de Javier, con los postes del muro primero */
+/* v42 · muro de tablaroca (obra de un consultorio): el método CLC, con los postes del muro primero */
 const MURO_TABLAROCA = { t: 'Si el muro es de tablaroca', l: [
   'Busca los postes del muro: pasa un **imán** por la tabla. Se pega a los tornillos, que van en fila sobre cada poste. Casi siempre van a cada **61 cm** (a veces 40.6) desde la esquina.',
   'Donde caiga un poste: atornilla tu pata directo a él, metal con metal, con pija punta broca. No lleva taquete. Es lo más fuerte.',
@@ -6164,9 +6444,9 @@ function pasosDe(m) {
     if (b.sobre) return ' Cara IZQUIERDA de cada travesaño, desde la punta izquierda de su metal: ' + b.trav.map((t, i) => cm1(t) + ' (' + TK[b.travK[i]] + ')').join(', ') + ' cm. Sobre cada pata va uno, al ras de su cara de adentro; junto a él, separado ' + cm1(ESP) + ' cm (el grueso de la tabla de la pata), va el que agarra la orilla del cielo.' + (b.lavs && b.lavs.length ? ' A cada lado del corte del lavabo va uno, y ninguno dentro del corte.' : '');
     return (b.lavs && b.lavs.length ? ' Lleva un travesaño a cada lado del corte del lavabo y ninguno dentro del corte.' : '') + (b.nPost > 2 ? ' Cara IZQUIERDA de cada travesaño, desde la punta izquierda de su metal: ' + b.trav.map(cm1).join(', ') + ' cm.' : ''); };
   const bast = x => { const b = x.b;
-    return x.tipo === 'div' ? x.et + ' · ' + x.nombre + ': 2 canales de ' + cm1(b.lCanal) + ' cm (arriba y abajo) + ' + b.nPost + ' postes de ' + cm1(b.lPoste) + ' cm (al frente, atrás' + (b.nPost > 2 ? ' y a cada 61 cm' : '') + '). Alto del bastidor ' + cm1(b.hm) + ' cm, fondo ' + cm1(b.dm) + ' cm.' + (b.bajo ? (sobre ? ' Termina ' + cm1(c) + ' cm abajo del metal de la tapa: la tapa se sienta encima.' : ' Es ' + cm1(c) + ' cm más bajo que las otras patas: la tapa pasa ENCIMA de él (lavabo a tope de ese lado).') : '') + apoyoTxt(x)
+    return x.tipo === 'div' ? x.et + ' · ' + x.nombre + ': 2 canales de ' + cm1(b.lCanal) + ' cm (arriba y abajo) + ' + b.nPost + ' postes de ' + cm1(b.lPoste) + ' cm (al frente, atrás' + (b.nPost > 2 ? ' y a cada ' + sepTxt(f) + ' cm' : '') + '). Alto del bastidor ' + cm1(b.hm) + ' cm, fondo ' + cm1(b.dm) + ' cm.' + (b.bajo ? (sobre ? ' Termina ' + cm1(c) + ' cm abajo del metal de la tapa: la tapa se sienta encima.' : ' Es ' + cm1(c) + ' cm más bajo que las otras patas: la tapa pasa ENCIMA de él (lavabo a tope de ese lado).') : '') + apoyoTxt(x)
       : b.sobre ? x.et + ' · ' + x.nombre + ': 2 canales de ' + cm1(b.lCanal) + ' cm (frente y atrás) + ' + b.nPost + ' travesaños de ' + cm1(b.lPoste) + ' cm. Queda de ' + cm1(b.lCanal) + ' × ' + cm1(b.dm) + ' cm y va SENTADA encima de las patas, de la cara de afuera de ' + (G.eL ? 'C1' : 'el muro') + ' a la de ' + (G.eR ? 'C2' : 'el muro') + '.' + travTxt(x)
-      : x.et + ' · ' + x.nombre + (x.tipo !== 'tapa' && x.mod ? ' (módulo ' + x.mod + ')' : '') + ': 2 canales de ' + cm1(b.lCanal) + ' cm (frente y atrás) + ' + b.nPost + ' travesaños de ' + cm1(b.lPoste) + ' cm (uno en cada punta' + (b.nPost > 2 ? ' y los demás a cada 61 cm como máximo' : '') + '). Queda de ' + cm1(b.lCanal) + ' × ' + cm1(b.dm) + ' cm: de metal a metal entre sus patas, menos ' + cm1(HOLG) + ' cm para que entre.' + (x.tipo === 'tapa' ? travTxt(x) : ''); };
+      : x.et + ' · ' + x.nombre + (x.tipo !== 'tapa' && x.mod ? ' (módulo ' + x.mod + ')' : '') + ': 2 canales de ' + cm1(b.lCanal) + ' cm (frente y atrás) + ' + b.nPost + ' travesaños de ' + cm1(b.lPoste) + ' cm (uno en cada punta' + (b.nPost > 2 ? ' y los demás a cada ' + sepTxt(f) + ' cm como máximo' : '') + '). Queda de ' + cm1(b.lCanal) + ' × ' + cm1(b.dm) + ' cm: de metal a metal entre sus patas, menos ' + cm1(HOLG) + ' cm para que entre.' + (x.tipo === 'tapa' ? travTxt(x) : ''); };
   const conApoyo = verts.filter(x => x.b.apoyos && x.b.apoyos.length), lavs = G.lavs || [];
   /* v44 · avisos de la visita para el paso de medir: mueble colgado, dónde salen los tubos del lavabo, obra ocupada, otros contratistas */
   const visitaMedir = [], LV = V.lav || {}, enMueble = t => t && t.x != null && V.x0 != null ? t.x - V.x0 : null;
@@ -6291,7 +6571,7 @@ function pasosDe(m) {
       det: ['Pon dos reglas en el piso formando una **L**. Es tu molde.',
         'Mete el poste dentro del canal, en la esquina del molde.',
         'Pon un framer de cada lado en cada esquina.',
-        /* v42 · canal de abajo primero (Javier): con el esqueleto armado, la pistola y el rotomartillo no caben entre postes y travesaños */
+        /* v42 · canal de abajo primero (CLC): con el esqueleto armado, la pistola y el rotomartillo no caben entre postes y travesaños */
         '⚠️ En cada **pata**, el canal de abajo lleva solo **una pija de cada lado**, no framer: en la obra se quita para fijarlo primero al piso, con el paso libre.',
         'Mide las dos diagonales del marco. Deben dar igual.']
         .concat(conApoyo.length ? [
@@ -6313,7 +6593,7 @@ function pasosDe(m) {
         : 'Parar las patas derechas en su lugar y meter entre ellas las tapas' + (ents.length ? ' y las repisas' : '') + ' de metal. ⚠️ Todo el metal va antes que cualquier tabla.',
       nec: 'los marcos con su nombre, calzas de metal o plástico, pistola de fulminante con sus clavos, rotomartillo y taquetes, framer, pinzas de presión, nivel, láser, lentes y tapones' + (conApoyo.length ? ', y la vara de alturas.' : '.'),
       tabla: tablaEnts.filas.length ? tablaEnts : null,
-      /* v42 · canal de abajo primero (Javier): se fija suelto, con el paso libre, y luego entran los postes. Ya armado, la pistola y el
+      /* v42 · canal de abajo primero (CLC): se fija suelto, con el paso libre, y luego entran los postes. Ya armado, la pistola y el
          rotomartillo no caben entre los postes, los travesaños y la tapa. Al techo (y no chico) ya se arma así, en su lugar. */
       det: (!alTecho ? [
         'Quita las pijas del canal de abajo de cada pata y sácalo. Ponlo sobre su raya del piso, con su nombre hacia arriba.',
@@ -6359,7 +6639,7 @@ function pasosDe(m) {
         .concat(huecosN.length ? ['Huecos de metal a metal como el trazo, **± 2 mm**.'] : [], ['La línea del frente no se separa del hilo más de **2 mm**.']),
       mal: ['⚠️ Si una repisa no entra: **no la cortes**. Vuelve a poner derechas sus dos patas.', 'Si a una repisa le sobran más de **5 mm**: pon una calza en la punta, entre la repisa y la pata.', 'Si una pata no queda derecha ni con calzas, o necesita más de 2 cm de calza: 🆘 pide ayuda.', 'Si el muro se sale más de **1.5 cm** abajo, o se sale arriba (donde va la plancha o el lavabo): 🆘 pide ayuda. Ahí no se dobla el canal.'] }
   ];
-  /* v41 · decisión de Javier (10 dic 2026): el mueble que va al techo se arma DIRECTO EN SU LUGAR, como un muro (canal abajo al piso,
+  /* v41 · decisión de CLC (10 dic 2026): el mueble que va al techo se arma DIRECTO EN SU LUGAR, como un muro (canal abajo al piso,
      canal arriba al techo, postes y travesaños ya parados). Se quita «Armar bastidores»: no se cargan marcos ni se paran.
      Mismas piezas y misma lista de cortes. Los muebles bajos o chicos se siguen armando en el piso (sin techo, las patas solas se tambalean).
      v42 · se recuperó: la carpeta v42 se copió antes de este cambio. Fijación al piso y al techo con las reglas de la v42 (pistola o taquete). */
@@ -6376,7 +6656,7 @@ function pasosDe(m) {
         'Pon una calza debajo, hasta que el canal quede a la altura de la raya del láser. Más calzas a cada **40 cm** como máximo. ⚠️ Nunca de madera, y máximo **2 cm** de calzas.',
         pisoFija('Fija el canal de abajo al piso').join(' '),
         'Con el láser, pasa cada raya al techo. Fija ahí el canal de arriba de cada pata, justo encima del de abajo, a cada **60 cm**' + (techoFija ? '. ' + techoFija : ': losa de concreto, con la pistola; si no, con taquete. Si queda hueco, calza antes de fijar.'),
-        'Mete los postes de cada pata entre sus dos canales: al frente y atrás' + (verts.some(x => x.b.nPost > 2) ? ' (y a cada 61 cm donde dice «Medidas de cada pieza»)' : '') + '. Un framer de cada lado en cada punta.',
+        'Mete los postes de cada pata entre sus dos canales: al frente y atrás' + (verts.some(x => x.b.nPost > 2) ? ' (y a cada ' + sepTxt(f) + ' cm donde dice «Medidas de cada pieza»)' : '') + '. Un framer de cada lado en cada punta.',
         'Pon el nivel parado en cada poste. Muévelo hasta que quede derecho (a plomo). **Lo de arriba manda.** Si el muro no está derecho, abre «Si el muro no está derecho», abajo.',
         fijaAtras('Fija el poste de atrás', ' al muro')]
         .concat(peg.length ? [pegLinea] : [],
@@ -6530,15 +6810,15 @@ function pasosDe(m) {
       rev: ['Cuenta las piezas contra el acomodo: están todos los números.', 'Cada pieza tiene número, nombre y flecha de la veta.'],
       mal: ['Si una pieza salió mal: avisa al encargado antes de abrir otra placa. Sácala de la misma tira si sobra, para que la veta siga.'] },
     { t: 'Placa PVC en planchas, lados e interiores', p: 'oficial', r: 6, q: F.m2Pvc,
-      c: 'Sobre el forro limpio, seco y plano. Va en la cara de arriba de la tapa y de cada plancha, los costados por dentro y por fuera, el fondo de cada hueco y los cantos del frente (' + fm(F.m2Pvc) + ' m²). Los cielos NO llevan placa. Adhesivo para placa PVC, cantos con perfil o corte a 45° y silicón del color en los remates. Quita el plástico al final.',
+      c: 'Sobre el forro limpio, seco y plano. Va en la cara de arriba de la tapa y de cada plancha, los costados por dentro y por fuera, el fondo de cada hueco y los cantos del frente (' + fm(F.m2Pvc) + ' m²). Los cielos NO llevan placa. No Más Clavos en cordones y puntos de Duretán. Cantos y esquinas a tope, rematados con silicón del color delimitado con cinta (sin perfil ni corte a 45°): dos tiras de masking de 2", canto cortado a 3 a 5 mm y pared a 5 mm (alísalo con el dedo con agua y jabón y quita la masking en ese momento). Quita el plástico al final.',
       que: 'Pegar la placa PVC en todo lo que se ve, menos en los cielos.',
-      nec: 'las placas cortadas, adhesivo para placa PVC, cúter y silicón del color de la placa.',
+      nec: 'las placas cortadas, adhesivo para placa PVC, cúter, cinta masking de 2" y silicón del color de la placa.',
       a: 'Pasar las piezas por número y limpiar cada cara antes de que la peguen',
       det: ['Limpia el forro: seco, plano y sin polvo.',
         'Debajo de la placa **no** lleva cinta ni pasta. Solo si hay un hueco o un escalón de más de **1 mm**: rellénalo con Easy Set y ráspalo a ras con la espátula.',
         '⚠️ Nunca rellenes con silicón: el adhesivo de la placa no pega sobre el silicón.', 'En el fondo de cada hueco va el muro: quítale el polvo y la pintura floja para que pegue.', 'Pega la placa arriba de la tapa y de cada repisa, en las patas por dentro y por fuera, en el fondo de cada hueco y en los cantos del frente.', 'Pega cada pieza donde dice su número y nombre, con la flecha de la veta como la marcaste: hacia arriba en lo parado y a lo largo en las planchas. El costado y su plancha van seguidos, para que la veta siga.', '⚠️ Los cielos **no** llevan placa.']
         .concat(lavs.length ? ['En la tapa del lavabo, corta la placa con el mismo hueco: calca desde abajo por el hueco de la tabla.'] : [],
-          ['En los cantos, perfil o corte a 45°.', 'Silicón del color en los remates.', 'Al final, quita el plástico.']),
+          ['Cantos y esquinas **a tope**, sin perfil ni corte a 45°. Si una junta quedó cerrada o chueca, ábrela con el disco de la cortadora inalámbrica.', 'Remata con **silicón del color** entre dos tiras de masking de 2" (canto cortado a 3 a 5 mm, pared a 5 mm, canto de fábrica al ras).', 'Al final, quita el plástico.']),
       rev: ['Sin burbujas ni orillas levantadas.', 'La veta sube por los costados y sigue en la plancha, sin cortes de dibujo.'],
       mal: ['Si una orilla se levanta: ponle adhesivo y sujétala con cinta hasta que pegue.'] }] : F.pb ? [
     { t: 'Esquinero, cinta de malla y basecoat', p: 'oficial', r: 35, q: F.m2, s: 1,
@@ -6554,7 +6834,7 @@ function pasosDe(m) {
       det: ['Dale una mano delgada para emparejar.', 'Pasa la regla encima de la tapa, a lo largo y a lo ancho.'],
       rev: ['Con la regla encima, no caben más de **2 mm** debajo.'],
       mal: ['Si hay bordo: líjalo. Si hay hueco: otra mano delgada ahí.'] }] : [
-    /* v42 · método CLC de pasta (lo confirmó Javier): malla en juntas de fábrica, papel en juntas cortas y esquinas de adentro,
+    /* v42 · método CLC de pasta (confirmado por CLC): malla en juntas de fábrica, papel en juntas cortas y esquinas de adentro,
        dos manos de Easy Set 45 el mismo día (se raspa con espátula, no se lija entre manos) y una sola mano final muy delgada de Redimix.
        La tabla contra muro, piso o techo de concreto NO lleva cinta ni pasta: se sella con sellador flexible (zona sísmica) */
     { t: 'Esquinero, cinta y primera mano de pasta', p: 'oficial', r: 40, q: F.m2,
@@ -6568,13 +6848,13 @@ function pasosDe(m) {
         '**Junta cortada** y **esquina de adentro** (tabla con tabla): primero Easy Set, luego la **cinta de papel** encima. Aplánala con la espátula, sin burbujas.',
         '**Tornillos**: dos pasadas cruzadas con la espátula chica (una de arriba abajo y otra de lado).',
         '⚠️ Donde la tabla toca el muro, el piso o el techo de concreto: **sin cinta ni pasta**. Esa unión se sella al final con sellador flexible.',
-        '⏱️ Cuando ya no se raye con la uña (1 a 2 h): raspa los bordos con la espátula. **No lijes**: está dura pero húmeda y tapa la lija.',
-        'Segunda mano de Easy Set, el mismo día: en la junta de fábrica con la de **8 o 10**; en la junta cortada con la de **10**.',
+        '⏱️ Cuando ya no se raye con la uña ni se perfore al apretarla (1 a 2 h): raspa los bordos con la **cuña o la llana**. **No lijes**: está dura pero húmeda y tapa la lija.',
+        'Segunda mano de Easy Set, **un poco más aguada**, el mismo día: en la junta de fábrica con la de **8 o 10**; en la junta cortada con la de **10**.',
         'Espera otra vez a que no se raye con la uña y raspa los bordos.',
         'Lava la cubeta y la espátula entre cada mezcla.'],
       rev: ['No se ven la cinta ni los tornillos.', 'Cada esquinero derecho: con el nivel encima, sin panza.', 'Antes de cada mano, la de abajo ya no se raya con la uña.', 'Ninguna unión con concreto lleva pasta.'],
       mal: ['Si un esquinero quedó chueco: quítalo antes de que endurezca la pasta y vuelve a asentarlo.', 'Si la pasta empezó a endurecer en la cubeta: tírala. No le pongas agua ni la revuelvas con pasta nueva.', 'Si a la malla se le ven los cuadros: otra pasada de Easy Set apretando, antes de la segunda mano.', 'Si quedó una burbuja en el papel: córtala con el cúter, mete pasta y aplánala.'] },
-    { t: 'Segunda mano de pasta', p: 'oficial', r: 50, q: F.m2, s: 1, c: 'Mano final muy delgada de Redimix con la de 12: centrada en las juntas de fábrica y en dos pasadas, una de cada lado, en las juntas cortas. Arriba de cada repisa, bien lisa. Seca hasta el día siguiente.',
+    { t: 'Segunda mano de pasta', p: 'oficial', r: 50, q: F.m2, s: 1, c: 'Mano final muy delgada de Ready-Mix con la llana de 12": centrada en las juntas de fábrica y en dos pasadas, una de cada lado, en las juntas cortas. Arriba de cada repisa, bien lisa. Seca hasta el día siguiente.',
       que: 'Dejar todo liso con una sola mano final, muy delgada, de Redimix. Mientras más delgada, más rápido seca y menos se lija.',
       nec: 'Redimix, un chorrito de agua, espátula de 12 pulgadas y un ventilador.',
       det: ['Si el Redimix viene espeso, rebájalo con un chorrito de agua.',
@@ -6852,18 +7132,18 @@ function fichaExtra(x, H) {
   const hojas = planoCorte([{ a, b: h, n: 'Cara 1' }, { a: b, b: h, n: 'Cara 2' }]);
   const mat = [
     [FR.hoja, hojas.length, 'hojas', fm((a + b) * h) + ' m² (dos caras de ' + cm(a) + ' y ' + cm(b) + ' cm)'],
-    ['Canal de 4.1 cm', Math.ceil(2 * (a + b) * 1.05 / TRAMO), 'tramos de 3.05 m', 'arriba y abajo, en escuadra'],
-    ['Poste de 4.1 cm', Math.ceil(3 * h / TRAMO) || 1, 'tramos de 3.05 m', '3 postes de ' + cm(h) + ' cm: esquina y junto a cada muro'],
+    ['Canal de 4.1 cm' + (x.base === 'permabase' ? ' calibre estructural' : ''), Math.ceil(2 * (a + b) * 1.05 / TRAMO), 'tramos de 3.05 m', 'arriba y abajo, en escuadra'],
+    ['Poste de 4.1 cm' + (x.base === 'permabase' ? ' calibre estructural' : ''), Math.ceil(3 * h / TRAMO) || 1, 'tramos de 3.05 m', '3 postes de ' + cm(h) + ' cm: esquina y junto a cada muro'],
     ['Taquete con tornillo', Math.ceil((2 * (a + b) + 2 * h) / 0.6), 'pzas', 'a cada 60 cm'],
     [FR.torn, 50, 'pzas', '']
   ];
-  if (pvc) mat.push(['Perfil esquinero para placa PVC', Math.ceil(h / 2.9), 'tramos', 'o esquina cortada a 45°'], ['Adhesivo para placa PVC', Math.max(1, Math.ceil((a + b) * h / 1.5)), 'cartuchos', '']);
+  if (pvc) mat.push(['Silicón del color de la placa', 1, 'cartuchos', 'esquina y remates con muros y techo'], ['Cinta masking 2"', 1, 'rollos', 'dos tiras en cada remate; esquina a tope, sin perfil ni corte a 45°'], ['No Más Clavos (Fix), adhesivo para placa PVC', Math.max(1, Math.ceil((a + b) * h / 1.5)), 'cartuchos', 'cordones'], ['Duretán en salchicha', 1, 'salchichas', 'puntos de agarre rápido']);
   else mat.push(['Esquinero vinílico (de PVC)', Math.ceil(h / TRAMO), 'tramos de 3.05 m', ''], [FR.cinta, Math.ceil(h * 3), 'm', ''], [FR.pasta, Math.ceil((a + b) * h * (FR.kg || 0.85) * 1.1), 'kg', '']);
   const pasos = [
     { t: 'Castillo: trazo y estructura en escuadra', p: 'oficial', f: 2,
       c: (donde ? donde + '. ' : '') + 'Marca ' + cm(a) + ' cm sobre un muro y ' + cm(b) + ' cm sobre el otro, desde la esquina, y cierra en escuadra (revisa 3-4-5). Canal arriba y abajo con taquete; 3 postes a plomo (esquina de afuera y junto a cada muro). El castillo redondo queda adentro sin tocarlo.' },
     { t: 'Castillo: forro con ' + FR.n.toLowerCase(), p: 'oficial', f: 1.5, c: 'Dos tiras de ' + cm(a) + ' y ' + cm(b) + ' cm por ' + cm(h) + ' cm de alto' + (h > HOJA.l ? ' (más de 2.44: lleva empalme, que no quede a la altura de los ojos)' : '') + '. Tornillo a cada 20–30 cm; esquina a plomo.' },
-    pvc ? { t: 'Castillo: placa PVC igual que los muros', p: 'oficial', f: 2, c: 'Usa la misma placa de los muros del baño, con la veta hacia arriba. Corta las dos caras con la cortadora de tiras, una junto a la otra de la misma placa, y numéralas: así la veta sigue al dar la vuelta a la esquina. Esquina con perfil o corte a 45°; sella con silicón del color de la placa.' }
+    pvc ? { t: 'Castillo: placa PVC igual que los muros', p: 'oficial', f: 2, c: 'Usa la misma placa de los muros del baño, con la veta hacia arriba. Corta las dos caras de la misma placa, una junto a la otra, y numéralas: así la veta sigue al dar la vuelta. En la esquina de afuera las placas van a tope, sin perfil y sin corte a 45°. Remata esquina, muros y techo con silicón del color de la placa, delimitado con dos tiras de cinta (canto cortado a 3 a 5 mm, pared a 5 mm). Si una junta quedó cerrada o chueca, ábrela al final con el disco de la cortadora inalámbrica.' }
       : { t: 'Castillo: esquinero, pasta y pintura', p: 'oficial', f: 2, s: 1, c: 'Esquinero vinílico en la esquina de afuera, asentado en Easy Set. Las juntas con el muro NO llevan cinta ni pasta: sellador acrílico pintable, antes de pintar. Dos manos de Easy Set el mismo día (se raspa con espátula, sin lijar), una mano delgada de Redimix, lija cuando esté blanca y pintura.' }
   ];
   return { a, b, h, FR, pvc, hojas, mat, pasos, donde, nombre: EXTRAS[x.t] || 'Trabajo extra', placa: pvc ? [{ a, b: h, n: 'Castillo cara 1', v: h }, { a: b, b: h, n: 'Castillo cara 2', v: h }] : [] };
@@ -7042,6 +7322,7 @@ function elec3D(grp){
   if (!S.elec || !S.elec.length || stageOf(S) !== 'diseno') return;
   S.elec.forEach(function(p, i){ if (p.wall >= S.pts.length) return; var xy = elecXY(S, p), e = xy.e, g = new THREE.Group();
     var pl = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.12, 0.008), sm('#f4f4f1', {roughness: 0.5})); g.add(pl);
+    if (p.k === 'ciega') return; // queda tapado bajo el recubrimiento
     if (p.k === 'con'){ [-0.025, 0.025].forEach(function(dy){ var s1 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.018, 0.004), sm('#9a9c9b')); s1.position.set(0, dy, 0.005); g.add(s1); }); }
     else { var nb = Math.max(1, Math.min(3, (p.circ || []).length || 1)); for (var b = 0; b < nb; b++){ var t1 = new THREE.Mesh(new THREE.BoxGeometry(0.05 / nb * 0.8 + 0.01, 0.06, 0.006), sm(p.k === 'esc' ? '#e6dfc8' : '#e9e9e6')); t1.position.set(-0.025 + (b + 0.5) * 0.05 / nb, 0, 0.005); g.add(t1); } }
     g.position.set(xy.x, p.h, xy.y); g.rotation.y = Math.atan2(e.nx, e.ny); g.traverse(function(o){ if (o.isMesh) o.userData.surf = {t: 'elec', n: i}; }); g.userData.dsgOnly = true; grp.add(g); });
@@ -7050,8 +7331,8 @@ function elec3D(grp){
 function elecPlan(g, w2s){
   if (!S.elec || !S.elec.length || !S.closed) return;
   S.elec.forEach(function(p, i){ if (p.wall >= S.pts.length) return; var xy = elecXY(S, p), q = w2s(xy.x + xy.e.nx * 0.12, xy.y + xy.e.ny * 0.12), sel = UI.elecSel === i;
-    g.save(); g.beginPath(); g.arc(q.x, q.y, 8, 0, Math.PI * 2); g.fillStyle = sel ? '#b0925a' : '#fff'; g.fill(); g.lineWidth = 1.5; g.strokeStyle = p.k === 'con' ? '#2b78c2' : '#c0392b'; g.stroke();
-    g.fillStyle = sel ? '#fff' : (p.k === 'con' ? '#2b78c2' : '#c0392b'); g.font = '700 9px -apple-system,"Segoe UI",Roboto,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(elecLabel(S, p), q.x, q.y + 0.5); g.restore(); });
+    g.save(); g.beginPath(); g.arc(q.x, q.y, 8, 0, Math.PI * 2); g.fillStyle = sel ? '#b0925a' : '#fff'; g.fill(); g.lineWidth = 1.5; g.strokeStyle = p.k === 'con' ? '#2b78c2' : p.k === 'ciega' ? '#8a8f94' : '#c0392b'; g.stroke();
+    g.fillStyle = sel ? '#fff' : (p.k === 'con' ? '#2b78c2' : p.k === 'ciega' ? '#8a8f94' : '#c0392b'); g.font = '700 9px -apple-system,"Segoe UI",Roboto,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(elecLabel(S, p), q.x, q.y + 0.5); g.restore(); });
 }
 /* ---------- tarjeta: apagadores y contactos ---------- */
 function elecCard(){
@@ -7173,8 +7454,8 @@ function elecSVG(P){
     while (rest.length){ var bi = 0, bd = 1e9; rest.forEach(function(p, i){ var d = mDist(cur, p); if (d < bd){ bd = d; bi = i; } }); var nx = rest.splice(bi, 1)[0];
       o += '<path d="M' + X(cur.x).toFixed(1) + ' ' + Y(cur.y).toFixed(1) + ' L' + X(nx.x).toFixed(1) + ' ' + Y(cur.y).toFixed(1) + ' L' + X(nx.x).toFixed(1) + ' ' + Y(nx.y).toFixed(1) + '" fill="none" stroke="#c0392b" stroke-width="1.4" stroke-dasharray="5 3"/>'; cur = nx; }
     c.pts.forEach(function(p){ o += c.id === 'lamp' ? '<g><circle cx="' + X(p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="6" fill="#fff" stroke="#c0392b" stroke-width="1.4"/><path d="M' + (X(p.x) - 4).toFixed(1) + ' ' + (Y(p.y) - 4).toFixed(1) + 'l8 8m0 -8l-8 8" stroke="#c0392b" stroke-width="1.2"/></g>' : '<rect x="' + (X(p.x) - 5).toFixed(1) + '" y="' + (Y(p.y) - 5).toFixed(1) + '" width="10" height="10" fill="#fff4d6" stroke="#c98a00" stroke-width="1.4"/>'; }); });
-  E.forEach(function(p){ var xy = elecXY(P, p); if (p.k !== 'con') o += '<path d="M' + X(reg.x).toFixed(1) + ' ' + Y(reg.y).toFixed(1) + ' L' + X(xy.x).toFixed(1) + ' ' + Y(xy.y).toFixed(1) + '" stroke="#c0392b" stroke-width="1.4"/>'; });
-  var con = E.filter(function(p){ return p.k === 'con'; }).sort(function(a, b){ return perimS(P, a.wall, a.pos) - perimS(P, b.wall, b.pos); });
+  E.forEach(function(p){ var xy = elecXY(P, p); if ((p.k === 'apa' || p.k === 'esc') && ER.runs.some(function(r){ return r.de === 'Registro R1' && r.a.indexOf(elecLabel(P, p) + ' ') >= 0; })) o += '<path d="M' + X(reg.x).toFixed(1) + ' ' + Y(reg.y).toFixed(1) + ' L' + X(xy.x).toFixed(1) + ' ' + Y(xy.y).toFixed(1) + '" stroke="#c0392b" stroke-width="1.4"/>'; });
+  var con = E.filter(function(p){ return p.k === 'con' && !p.reub; }).sort(function(a, b){ return perimS(P, a.wall, a.pos) - perimS(P, b.wall, b.pos); });
   var inner = offsetPoly(P.pts, 0.08) || P.pts, per = perim(P.pts);
   function atS(s){ s = ((s % per) + per) % per; for (var k = 0; k < P.pts.length; k++){ var e = edgeInfo(P.pts, k); if (s <= e.len + 1e-6) return {x: e.a.x + e.ux * s + e.nx * 0.08, y: e.a.y + e.uy * s + e.ny * 0.08}; s -= e.len; } return P.pts[0]; }
   function pathS(s0, s1){ var fw = ((s1 - s0) % per + per) % per, dir = fw <= per - fw ? 1 : -1, len = dir > 0 ? fw : per - fw, pts = [atS(s0)], acc = 0, cs = [];
@@ -7183,7 +7464,7 @@ function elecSVG(P){
     mids.forEach(function(m){ pts.push(inner[cs.indexOf(m.c)] || atS(m.c)); }); pts.push(atS(s1)); return pts; }
   con.forEach(function(p, i){ if (!i) return; var pp = pathS(perimS(P, con[i - 1].wall, con[i - 1].pos), perimS(P, p.wall, p.pos)); o += '<path d="' + pp.map(function(q, k){ return (k ? 'L' : 'M') + X(q.x).toFixed(1) + ' ' + Y(q.y).toFixed(1); }).join('') + '" fill="none" stroke="#2b78c2" stroke-width="1.6"/>'; });
   o += '<rect x="' + (X(reg.x) - 6).toFixed(1) + '" y="' + (Y(reg.y) - 6).toFixed(1) + '" width="12" height="12" fill="#222324"/><text x="' + (X(reg.x) + 9).toFixed(1) + '" y="' + (Y(reg.y) - 8).toFixed(1) + '" font-size="10" font-weight="700" fill="#222324">R1</text>';
-  E.forEach(function(p){ var xy = elecXY(P, p), x = X(xy.x + xy.e.nx * 0.18), y = Y(xy.y + xy.e.ny * 0.18), col = p.k === 'con' ? '#2b78c2' : '#c0392b'; o += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="9" fill="#fff" stroke="' + col + '" stroke-width="1.6"/><text x="' + x.toFixed(1) + '" y="' + (y + 3.5).toFixed(1) + '" font-size="9" font-weight="800" text-anchor="middle" fill="' + col + '">' + elecLabel(P, p) + '</text>'; });
+  E.forEach(function(p){ var xy = elecXY(P, p), x = X(xy.x + xy.e.nx * 0.18), y = Y(xy.y + xy.e.ny * 0.18), col = p.k === 'con' ? '#2b78c2' : p.k === 'ciega' ? '#8a8f94' : '#c0392b'; o += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="9" fill="#fff" stroke="' + col + '" stroke-width="1.6"/><text x="' + x.toFixed(1) + '" y="' + (y + 3.5).toFixed(1) + '" font-size="9" font-weight="800" text-anchor="middle" fill="' + col + '">' + elecLabel(P, p) + '</text>'; });
   o += '<g font-size="10" fill="#222324"><text x="40" y="' + (F.H - 36) + '"><tspan fill="#c0392b">— —</tspan> alumbrado (cal. 14) · <tspan fill="#2b78c2">——</tspan> contactos (cal. 12)</text><text x="40" y="' + (F.H - 22) + '">■ R1 registro · ⊗ lámpara · ▢ fuente LED 12 V</text><text x="40" y="' + (F.H - 8) + '">S = apagador a 1.20 m · C = contacto a 30 cm (o la altura indicada)</text></g>';
   return o + '</svg>';
 }
@@ -7197,6 +7478,153 @@ function ceilSVG(P){
   else { lines(1.22, true, '#222324', 2.2); lines(0.61, false, '#b0925a', 1.2); }
   o += '<text x="40" y="' + (F.H - 8) + '" font-size="10" fill="#222324">' + (reg ? 'Gruesa: te principal cada 1.22 m · delgada: te secundaria cada 61 cm · colgante cada 1.22 m sobre la te principal' : 'Gruesa: canaleta de carga cada 1.22 m (con colgante cada 1.22 m) · verde: listón cada 61 cm, atravesado') + '</text>';
   return o + '</svg>';
+}
+/* ---------- la casa: qué muro es cuál, puertas, vanos y qué se hace en cada muro (para leerlo un día antes) ---------- */
+function opNombre(o){ return o.type === 'ventana' ? 'Ventana' : o.vano ? 'Vano sin puerta' + (o.da ? ' a ' + o.da.toLowerCase() : '') : 'Puerta' + (o.da ? ' de ' + o.da.toLowerCase() : ''); }
+function casaSVG(P){
+  var F = planFrame(P), X = F.X, Y = F.Y, K = obraWorkKeys(P), FC = wallFaces(P), o = '<svg viewBox="0 0 ' + F.W + ' ' + F.H + '" width="100%" style="max-width:680px;display:block;font-family:Helvetica,Arial,sans-serif;background:#fff">';
+  o += '<path d="' + P.pts.map(function(p, i){ return (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1); }).join('') + 'Z" fill="#f9f7f3" stroke="#222324" stroke-width="3"/>';
+  (P.furn || []).forEach(function(f){ if (f.k === 'muro' && !f.demo) o += '<path d="' + furnCorners(f).map(function(p, i){ return (i ? 'L' : 'M') + X(p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1); }).join('') + 'Z" fill="#222324"/>'; });
+  FC.forEach(function(w){ if (w.kind !== 'p' || !faceEnObra(P, w, K)) return; var e = edgeInfo(P.pts, w.i), a = {x: e.a.x + e.ux * w.t0 + e.nx * 0.06, y: e.a.y + e.uy * w.t0 + e.ny * 0.06}, b = {x: e.a.x + e.ux * w.t1 + e.nx * 0.06, y: e.a.y + e.uy * w.t1 + e.ny * 0.06};
+    o += '<line x1="' + X(a.x).toFixed(1) + '" y1="' + Y(a.y).toFixed(1) + '" x2="' + X(b.x).toFixed(1) + '" y2="' + Y(b.y).toFixed(1) + '" stroke="#b0925a" stroke-width="6" stroke-linecap="butt"/>'; });
+  (P.ops || []).forEach(function(op){ var e = edgeInfo(P.pts, op.wall), a = {x: e.a.x + e.ux * (op.pos - op.w / 2), y: e.a.y + e.uy * (op.pos - op.w / 2)}, b = {x: e.a.x + e.ux * (op.pos + op.w / 2), y: e.a.y + e.uy * (op.pos + op.w / 2)}, col = op.type === 'ventana' ? '#2b78c2' : '#9a5b1e';
+    o += '<line x1="' + X(a.x).toFixed(1) + '" y1="' + Y(a.y).toFixed(1) + '" x2="' + X(b.x).toFixed(1) + '" y2="' + Y(b.y).toFixed(1) + '" stroke="#fff" stroke-width="5"/>';
+    o += '<line x1="' + X(a.x).toFixed(1) + '" y1="' + Y(a.y).toFixed(1) + '" x2="' + X(b.x).toFixed(1) + '" y2="' + Y(b.y).toFixed(1) + '" stroke="' + col + '" stroke-width="2"' + (op.vano ? ' stroke-dasharray="5 3"' : '') + '/>';
+    var m = {x: e.a.x + e.ux * op.pos + e.nx * 0.3, y: e.a.y + e.uy * op.pos + e.ny * 0.3};
+    if (op.type !== 'ventana') o += '<text x="' + X(m.x).toFixed(1) + '" y="' + (Y(m.y) + 3).toFixed(1) + '" font-size="9" text-anchor="middle" fill="' + col + '">' + esc(op.vano ? 'vano' + (op.da ? ' ' + op.da.toLowerCase() : '') : op.da ? op.da : 'puerta') + '</text>'; });
+  P.pts.forEach(function(p, i){ var e = edgeInfo(P.pts, i), m = {x: e.a.x + e.ux * e.len / 2 - e.nx * 0.32, y: e.a.y + e.uy * e.len / 2 - e.ny * 0.32};
+    o += '<circle cx="' + X(m.x).toFixed(1) + '" cy="' + Y(m.y).toFixed(1) + '" r="11" fill="#222324"/><text x="' + X(m.x).toFixed(1) + '" y="' + (Y(m.y) + 3.5).toFixed(1) + '" font-size="10" font-weight="800" text-anchor="middle" fill="#fff">M' + (i + 1) + '</text>'; });
+  o += '<text x="40" y="' + (F.H - 22) + '" font-size="10" fill="#222324"><tspan fill="#b0925a">▬</tspan> muro que se trabaja · <tspan fill="#9a5b1e">—</tspan> puerta · <tspan fill="#2b78c2">—</tspan> ventana</text>';
+  o += '<text x="40" y="' + (F.H - 8) + '" font-size="10" fill="#222324"><tspan fill="#9a5b1e">- -</tspan> vano sin puerta: no se trabaja del otro lado</text>';
+  return o + '</svg>';
+}
+function murosTabla(P){
+  var K = obraWorkKeys(P), FC = wallFaces(P).filter(function(w){ return !w.out; });
+  return '<table class="cut"><thead><tr><th>Muro</th><th>Largo × alto</th><th>Qué hay</th><th>Qué se hace · modelo</th></tr></thead><tbody>' + FC.map(function(w){
+    var ops = w.kind === 'p' ? (P.ops || []).filter(function(op){ return op.wall === w.i && op.pos >= w.t0 - 0.01 && op.pos <= w.t1 + 0.01; }) : [], va = faceEnObra(P, w, K);
+    return '<tr><td><b>' + esc(w.label) + '</b>' + (w.kind === 'd' ? '<br><small>divisorio</small>' : '') + '</td><td>' + fmt(w.len) + ' × ' + (w.h0 != null && Math.abs(w.h0 - w.h1) >= 0.02 ? fmt(Math.min(w.h0, w.h1)) + ' a ' + fmt(Math.max(w.h0, w.h1)) : fmt(w.h)) + ' m</td><td>' + (ops.length ? esc(ops.map(opNombre).join(', ')) : '—') + '</td><td>' +
+      (va ? '<b>Sí se trabaja:</b> ' + esc(mn(w.mat)) : 'No se toca: solo cubrirlo y cuidarlo') + '</td></tr>'; }).join('') + '</tbody></table>';
+}
+/* ---------- muro decorativo (franja central + lambrín, ceja y arbotantes): alzado y pasos propios de la app ---------- */
+function decoWalls(P){ return Object.keys(P.wcen || {}).map(Number).filter(function(i){ return i < P.pts.length && decoOf(P, i); }); }
+function decoElevSVG(P, i){
+  var e = edgeInfo(P.pts, i), hw = wallHs(P, i), D = decoOf(P, i), L = e.len, Hm = Math.max(hw[0], hw[1]), sc = Math.min(600 / L, 300 / Hm), ox = 46, oy = 30;
+  var fl = !wallRightIsB(P, i); function X(t){ return ox + (fl ? L - t : t) * sc; } function Y(y){ return oy + (Hm - y) * sc; } function hT(t){ return hw[0] + (hw[1] - hw[0]) * t / L; }
+  var c0 = L / 2 - D.cen / 2, c1 = L / 2 + D.cen / 2, FM = P.faceMat || {}, cj = (P.wceja || {})[i], cjh = cj ? cj.h || 0.25 : 0, o = '';
+  function poly(t0, t1, top, fill, extra){ return '<polygon points="' + X(t0) + ',' + Y(0) + ' ' + X(t1) + ',' + Y(0) + ' ' + X(t1) + ',' + Y(top(t1)) + ' ' + X(t0) + ',' + Y(top(t0)) + '" fill="' + fill + '"' + (extra || '') + '/>'; }
+  var top = function(t){ return hT(t) - cjh; }, n = P.pts.length;
+  o += '<svg viewBox="0 0 ' + (L * sc + 100) + ' ' + (Hm * sc + 92) + '" width="100%" style="max-width:700px;display:block;font-family:Helvetica,Arial,sans-serif;background:#fff">';
+  o += poly(0, L, hT, '#f4f2ee', ' stroke="#222324" stroke-width="1.5"');
+  o += poly(0, c0, top, '#7a5235') + poly(c1, L, top, '#7a5235') + poly(c0, c1, top, '#f1efea', ' stroke="#b0925a" stroke-width="1"');
+  for (var t = 0.08; t < L; t += 0.16) if (t < c0 - 0.02 || t > c1 + 0.02) o += '<line x1="' + X(t) + '" y1="' + Y(0) + '" x2="' + X(t) + '" y2="' + Y(top(t)) + '" stroke="#5b3b24" stroke-width="1"/>';
+  for (var k = 1; k < Math.round(D.cen / 1.22); k++) o += '<line x1="' + X(c0 + k * 1.22) + '" y1="' + Y(0) + '" x2="' + X(c0 + k * 1.22) + '" y2="' + Y(top(c0 + k * 1.22)) + '" stroke="#cfc8bb" stroke-width="1"/>';
+  o += '<path d="M' + X(c0 + 0.2) + ' ' + Y(0.4) + ' C ' + X(c0 + D.cen * 0.4) + ' ' + Y(1.2) + ', ' + X(c0 + D.cen * 0.5) + ' ' + Y(0.9) + ', ' + X(c1 - 0.15) + ' ' + Y(2.1) + '" stroke="#c9a96b" stroke-width="1.4" fill="none"/>';
+  if (cj) o += '<polygon points="' + X(0) + ',' + Y(hT(0) - cjh) + ' ' + X(L) + ',' + Y(hT(L) - cjh) + ' ' + X(L) + ',' + Y(hT(L)) + ' ' + X(0) + ',' + Y(hT(0)) + '" fill="#d9d6cf" stroke="#222324" stroke-width="1"/><text x="' + X(L / 2) + '" y="' + (Y(hT(L / 2) - cjh / 2) + 4) + '" font-size="10" text-anchor="middle" fill="#222324">ceja de tablaroca ' + Math.round(cjh * 100) + ' cm alto × ' + Math.round((cj.d || 0.2) * 100) + ' cm fondo</text>';
+  (P.ops || []).filter(function(q){ return q.wall === i; }).forEach(function(q){ o += '<rect x="' + Math.min(X(q.pos - q.w / 2), X(q.pos + q.w / 2)) + '" y="' + Y(q.sill + q.h) + '" width="' + q.w * sc + '" height="' + q.h * sc + '" fill="#fff" stroke="#222324"/><text x="' + X(q.pos) + '" y="' + (Y(q.sill + q.h / 2) + 4) + '" font-size="10" text-anchor="middle">' + esc(opNombre(q)) + '</text>'; });
+  arbOf(P).filter(function(a){ return a.wall === i; }).forEach(function(a){ o += '<rect x="' + (X(a.pos) - 5) + '" y="' + (Y(a.h) - 9) + '" width="10" height="18" fill="#1d1d1d"/><path d="M' + (X(a.pos) - 4) + ' ' + (Y(a.h) - 10) + ' l-10 -34 h28 l-10 34 z M' + (X(a.pos) - 4) + ' ' + (Y(a.h) + 10) + ' l-10 34 h28 l-10 -34 z" fill="#ffc98a" opacity=".55"/><text x="' + X(a.pos) + '" y="' + (Y(a.h) + 58) + '" font-size="10" text-anchor="middle" fill="#222324" stroke="#fff" stroke-width="3" paint-order="stroke">arbotante a ' + Math.round(a.h * 100) + ' cm</text>'; });
+  (P.elec || []).filter(function(q){ return q.wall === i; }).forEach(function(q){ var cg = q.k === 'ciega'; o += '<rect x="' + (X(q.pos) - 5) + '" y="' + (Y(q.h) - 6) + '" width="10" height="12" fill="#fff" stroke="' + (cg ? '#8a8f94' : '#b0925a') + '" stroke-width="2"' + (cg ? ' stroke-dasharray="2 2"' : '') + '/>' + (cg ? '<path d="M' + (X(q.pos) - 5) + ' ' + (Y(q.h) - 6) + 'l10 12m0 -12l-10 12" stroke="#8a8f94" stroke-width="1.2"/>' : '') + '<text x="' + X(q.pos) + '" y="' + (Y(q.h) - 10) + '" font-size="10" text-anchor="middle" fill="#222324" stroke="#fff" stroke-width="3" paint-order="stroke">' + esc(elecLabel(P, q)) + (cg ? ' tapa ciega' : '') + '</text>'; });
+  o += '<line x1="' + X(L / 2) + '" y1="' + (Y(hT(L / 2)) - 6) + '" x2="' + X(L / 2) + '" y2="' + (Y(0) + 6) + '" stroke="#b0925a" stroke-width="1.5" stroke-dasharray="6 4"/>';
+  var yd = Y(0) + 20; [[0, c0, 'lambrín ' + fmt(c0)], [c0, c1, 'mármol ' + fmt(D.cen)], [c1, L, 'lambrín ' + fmt(L - c1)]].forEach(function(r){ o += '<line x1="' + X(r[0]) + '" y1="' + yd + '" x2="' + X(r[1]) + '" y2="' + yd + '" stroke="#222324"/><line x1="' + X(r[0]) + '" y1="' + (yd - 4) + '" x2="' + X(r[0]) + '" y2="' + (yd + 4) + '" stroke="#222324"/><text x="' + X((r[0] + r[1]) / 2) + '" y="' + (yd + 14) + '" font-size="10" text-anchor="middle" fill="#222324">' + r[2] + ' m</text>'; });
+  o += '<line x1="' + X(L) + '" y1="' + (yd - 4) + '" x2="' + X(L) + '" y2="' + (yd + 4) + '" stroke="#222324"/>';
+  o += '<text x="' + X(L / 2) + '" y="' + (yd + 32) + '" font-size="11" text-anchor="middle" fill="#8c7240" font-weight="700">Eje del muro a ' + fmt(L / 2) + ' m de cada esquina · todo se traza desde aquí</text>';
+  var cL = 'esquina con M' + ((i + n - 1) % n + 1) + ' · alto ' + fmt(hw[0]) + ' m', cR = 'alto ' + fmt(hw[1]) + ' m · esquina con M' + ((i + 1) % n + 1); if (fl){ cL = 'esquina con M' + ((i + 1) % n + 1) + ' · alto ' + fmt(hw[1]) + ' m'; cR = 'alto ' + fmt(hw[0]) + ' m · esquina con M' + ((i + n - 1) % n + 1); }
+  o += '<text x="' + ox + '" y="' + (oy - 10) + '" font-size="10" fill="#7a7f85">' + cL + '</text><text x="' + (ox + L * sc) + '" y="' + (oy - 10) + '" font-size="10" text-anchor="end" fill="#7a7f85">' + cR + '</text>';
+  return o + '</svg>';
+}
+function decoPasos(P, i){
+  var e = edgeInfo(P.pts, i), D = decoOf(P, i), hw = wallHs(P, i), cj = (P.wceja || {})[i], A = arbOf(P).filter(function(a){ return a.wall === i; }), side = (e.len - D.cen) / 2, FM = P.faceMat || {}, cen = null;
+  wallFaces(P).forEach(function(f){ if (f.kind === 'p' && f.i === i && f.split && f.t0 < e.len / 2 && f.t1 > e.len / 2) cen = f.mat; });
+  var L = ['Mide el muro de esquina a esquina (' + fmt(e.len) + ' m) y marca el eje a ' + fmt(e.len / 2) + ' m de cada esquina, con línea de láser vertical. Todo se mide desde ese eje, no desde una esquina.',
+    'Marca la franja del centro: ' + fmt(D.cen / 2) + ' m a cada lado del eje (' + fmt(D.cen) + ' m de ' + mn(cen || 'pvc_marmol') + ').',
+    'Los lados quedan de ' + fmt(side) + ' m cada uno con ' + mn(P.walls[i] || 'wpc_nogal') + '. Si una esquina está fuera de escuadra, el ajuste se come en la orilla, nunca en el centro.'];
+  if (Math.abs(hw[0] - hw[1]) >= 0.02) L.push('Ojo: el techo no está parejo. Este muro mide ' + fmt(hw[0]) + ' m de alto en una esquina y ' + fmt(hw[1]) + ' m en la otra. Corta cada pieza con su medida, no todas iguales.');
+  if (A.length) L.push('Antes de forrar: haz la instalación eléctrica de este muro (abajo vienen las ranuras exactas y el paso a paso) para ' + A.length + ' arbotantes a ' + Math.round(A[0].h * 100) + ' cm del piso, al centro de cada franja de lambrín, y su apagador.');
+  L.push(decoReub(P, i) ? 'El contacto actual se cancela con tapa ciega (queda debajo de la placa) y se pone uno nuevo en el lambrín de la derecha: ve «Instalación eléctrica de este muro». Si hay timbre en este muro, pásalo fuera de la placa del centro.' : 'Si en este muro hay timbre o contacto: reubica el timbre fuera de la placa del centro y saca la caja del contacto al nuevo espesor del recubrimiento (con extensión de caja), antes de cerrar.');
+  L.push('Coloca primero las placas del centro (vetas alineadas, junta a plomo con el eje) y después el lambrín de cada lado, de la orilla de la placa hacia la esquina.');
+  if (cj) L.push('Ceja arriba: bastidor de canal y poste a lo largo de todo el muro (' + Math.round((cj.d || 0.2) * 100) + ' cm de fondo × ' + Math.round((cj.h || 0.25) * 100) + ' cm de alto, siguiendo la línea del techo), forro de tablaroca, esquinero abajo, pasta, primer y pintura.');
+  if (A.length) L.push('Monta los arbotantes al final, ya con el acabado puesto; prueba que el apagador prenda los dos.');
+  return '<ol>' + L.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>';
+}
+/* ---------- instalación eléctrica del muro decorativo: ranuras exactas (por dónde, a qué altura, qué manguera y qué cables) ---------- */
+function decoTL(P, i){ var L = edgeInfo(P.pts, i).len, fl = !wallRightIsB(P, i); return function(t){ return fl ? L - t : t; }; } // medida desde la esquina IZQUIERDA (viendo el muro desde adentro)
+function decoEsqIzq(P, i){ var n = P.pts.length; return 'M' + ((wallRightIsB(P, i) ? (i + n - 1) % n : (i + 1) % n) + 1); }
+function ranuraAncho(tubo){ return tubo === '1/2"' ? 3 : tubo === '3/4"' ? 4 : 5; }
+function ranuraHondo(tubo){ return tubo === '1/2"' ? 2.5 : tubo === '3/4"' ? 3 : 3.5; }
+function tuboMm(tubo){ return tubo === '1/2"' ? '13 mm' : tubo === '3/4"' ? '19 mm' : '25 mm'; }
+function decoRuns(P, i){ return elecRuns(P).runs.filter(function(r){ return r.wall === i && r.ruta; }); }
+function decoElecSVG(P, i){
+  var RR = decoRuns(P, i); if (!RR.length) return '';
+  var e = edgeInfo(P.pts, i), hw = wallHs(P, i), L = e.len, Hm = Math.max(hw[0], hw[1]), sc = Math.min(620 / L, 320 / Hm), ox = 50, oy = 24, tl = decoTL(P, i), D = decoOf(P, i), o = '';
+  function X(t){ return ox + tl(t) * sc; } function Y(y){ return oy + (Hm - y) * sc; } function hT(t){ return hw[0] + (hw[1] - hw[0]) * t / L; }
+  var COL = ['#c0392b', '#2b78c2', '#1e8449', '#8e44ad'];
+  o += '<svg viewBox="0 0 ' + (L * sc + 110) + ' ' + (Hm * sc + 70) + '" width="100%" style="max-width:720px;display:block;font-family:Helvetica,Arial,sans-serif;background:#fff">';
+  o += '<polygon points="' + X(0) + ',' + Y(0) + ' ' + X(L) + ',' + Y(0) + ' ' + X(L) + ',' + Y(hT(L)) + ' ' + X(0) + ',' + Y(hT(0)) + '" fill="#f9f7f3" stroke="#222324" stroke-width="1.5"/>';
+  if (D){ var c0 = L / 2 - D.cen / 2, c1 = L / 2 + D.cen / 2; o += '<rect x="' + Math.min(X(c0), X(c1)) + '" y="' + Y(hT(L / 2)) + '" width="' + D.cen * sc + '" height="' + hT(L / 2) * sc + '" fill="#efece6" opacity=".7"/><text x="' + X(L / 2) + '" y="' + (Y(0) - 6) + '" font-size="10" text-anchor="middle" fill="#9a958c">aquí va el mármol</text>'; }
+  for (var y = 0.5; y < Hm; y += 0.5) o += '<line x1="' + (ox - 6) + '" y1="' + Y(y) + '" x2="' + ox + '" y2="' + Y(y) + '" stroke="#7a7f85"/><text x="' + (ox - 8) + '" y="' + (Y(y) + 3) + '" font-size="9" text-anchor="end" fill="#7a7f85">' + fmt(y, 1) + '</text>';
+  RR.forEach(function(r, k){ var col = COL[k % COL.length], pts = r.ruta.map(function(q){ return X(q[0]).toFixed(1) + ',' + Y(q[1]).toFixed(1); }).join(' ');
+    o += '<polyline points="' + pts + '" fill="none" stroke="' + col + '" stroke-width="' + (ranuraAncho(r.tubo) + 1) + '" stroke-linejoin="round" opacity=".85"/>';
+    var m = r.ruta[1], m2 = r.ruta[2] || r.ruta[1]; o += '<text x="' + ((X(m[0]) + X(m2[0])) / 2) + '" y="' + (Y((m[1] + m2[1]) / 2) - 6) + '" font-size="10" font-weight="700" text-anchor="middle" fill="' + col + '" stroke="#fff" stroke-width="3" paint-order="stroke">' + r.id + ' · ' + r.tubo + '</text>'; });
+  (P.elec || []).filter(function(q){ return q.wall === i; }).forEach(function(q){ var cg = q.k === 'ciega';
+    o += '<rect x="' + (X(q.pos) - 7) + '" y="' + (Y(q.h) - 9) + '" width="14" height="18" fill="#fff" stroke="#222324" stroke-width="1.5"/>' + (cg ? '<path d="M' + (X(q.pos) - 7) + ' ' + (Y(q.h) - 9) + 'l14 18m0 -18l-14 18" stroke="#222324"/>' : '');
+    o += '<text x="' + (X(q.pos) + 10) + '" y="' + (Y(q.h) + 4) + '" font-size="10" font-weight="700" fill="#222324" stroke="#fff" stroke-width="3" paint-order="stroke">' + esc(elecLabel(P, q)) + ' ' + fmt(tl(q.pos)) + ' · ' + fmt(q.h) + ' m</text>'; });
+  arbOf(P).filter(function(a){ return a.wall === i; }).forEach(function(a, k){ o += '<circle cx="' + X(a.pos) + '" cy="' + Y(a.h) + '" r="8" fill="#fff4d6" stroke="#c98a00" stroke-width="2"/><text x="' + (X(a.pos) + 11) + '" y="' + (Y(a.h) + 4) + '" font-size="10" font-weight="700" fill="#222324" stroke="#fff" stroke-width="3" paint-order="stroke">L' + (k + 1) + ' ' + fmt(tl(a.pos)) + ' · ' + fmt(a.h) + ' m</text>'; });
+  o += '<text x="' + ox + '" y="' + (Y(0) + 18) + '" font-size="10" fill="#222324">◀ esquina con ' + decoEsqIzq(P, i) + ' (0.00): todas las medidas a lo largo se toman desde aquí · las alturas, desde el piso terminado</text>';
+  o += '<text x="' + ox + '" y="' + (Y(0) + 34) + '" font-size="10" fill="#222324">☒ caja actual (se cancela) · ▭ caja nueva · ◯ arbotante · las líneas de color son las ranuras (cada una con su manguera)</text>';
+  return o + '</svg>';
+}
+function decoElecHTML(P, i){
+  var RR = decoRuns(P, i); if (!RR.length) return '';
+  var tl = decoTL(P, i), izq = decoEsqIzq(P, i), E = (P.elec || []).filter(function(q){ return q.wall === i; }), X1 = E.filter(function(q){ return q.k === 'ciega'; })[0], CN = E.filter(function(q){ return q.k === 'con' && q.reub; })[0], SW = E.filter(function(q){ return q.k === 'apa'; })[0], A = arbOf(P).filter(function(a){ return a.wall === i; });
+  function cm(x){ return Math.round(x * 100) + ' cm'; }
+  var cjw = (P.wceja || {})[i], hw2 = wallHs(P, i), yX = cjw ? Math.round((Math.min(hw2[0], hw2[1]) - (cjw.h || 0.15) / 2) * 100) / 100 : -9;
+  function tramo(a, b){ if (cjw && Math.abs(a[1] - yX) < 0.006 && Math.abs(b[1] - yX) < 0.006) return 'por DENTRO de la ceja, a lo largo (sin ranura: la manguera va sujeta al bastidor con cinchos), de ' + cm(Math.min(tl(a[0]), tl(b[0]))) + ' a ' + cm(Math.max(tl(a[0]), tl(b[0]))) + ' de la esquina';
+    if (Math.abs(a[1] - b[1]) < 0.005) return 'acostada (horizontal) a ' + cm(a[1]) + ' del piso, de ' + cm(Math.min(tl(a[0]), tl(b[0]))) + ' a ' + cm(Math.max(tl(a[0]), tl(b[0]))) + ' de la esquina';
+    return 'parada (vertical) a ' + cm(tl(a[0])) + ' de la esquina, de ' + cm(Math.min(a[1], b[1])) + ' a ' + cm(Math.max(a[1], b[1])) + ' del piso'; }
+  var h = '<p class="sub">Instalación eléctrica de este muro: dónde va cada ranura</p><p class="note">Todas las medidas a lo largo se toman desde la <b>esquina izquierda</b> (la que hace con el muro ' + izq + ', parado frente al muro) y las alturas desde el piso terminado.</p>' + decoElecSVG(P, i);
+  h += '<table class="cut"><thead><tr><th>Ranura</th><th>Por dónde va (exacto)</th><th>Manguera corrugada</th><th>Cables adentro</th></tr></thead><tbody>' + RR.map(function(r){
+    var segs = []; for (var k = 1; k < r.ruta.length; k++) if (Math.abs(r.ruta[k][0] - r.ruta[k - 1][0]) + Math.abs(r.ruta[k][1] - r.ruta[k - 1][1]) > 0.005) segs.push(tramo(r.ruta[k - 1], r.ruta[k]));
+    return '<tr><td><b>' + r.id + '</b><br><small>' + esc(r.de.replace(/ \(queda.*\)/, '')) + ' → ' + esc(r.a) + '</small></td><td>' + segs.map(function(x, k){ return (k + 1) + ') ' + esc(x); }).join('<br>') + '</td><td>' + r.tubo + ' (' + tuboMm(r.tubo) + '), ' + fmt(r.largo, 1) + ' m. Ranura de ' + ranuraAncho(r.tubo) + ' cm de ancho y ' + ranuraHondo(r.tubo) + ' cm de hondo</td><td>' + esc(r.hilos.map(function(w){ return w.c + ' cal. ' + w.cal + ' (' + w.u.toLowerCase() + ')'; }).join(', ')) + '</td></tr>'; }).join('') + '</tbody></table>';
+  var cajas = []; if (CN) cajas.push('Contacto nuevo ' + elecLabel(P, CN) + ': caja (chalupa) parada, centro a ' + cm(tl(CN.pos)) + ' de la esquina y ' + cm(CN.h) + ' del piso.');
+  if (SW) cajas.push('Apagador ' + elecLabel(P, SW) + ' de los arbotantes: caja (chalupa) parada, centro a ' + cm(tl(SW.pos)) + ' de la esquina y ' + cm(SW.h) + ' del piso.');
+  A.forEach(function(a, k){ cajas.push('Arbotante L' + (k + 1) + ': salida (caja redonda o chalupa) centro a ' + cm(tl(a.pos)) + ' de la esquina y ' + cm(a.h) + ' del piso.'); });
+  if (X1) cajas.push('Contacto actual ' + elecLabel(P, X1) + ' (a ' + cm(tl(X1.pos)) + ' de la esquina y ' + cm(X1.h) + ' del piso): se queda la caja, sin contacto, con tapa ciega. De ahí salen las ranuras.');
+  h += '<p><b>Cajas:</b></p><ul>' + cajas.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+  var P2 = ['Necesitas: probador de corriente (desarmador de foco o multímetro), cortadora con disco de diamante, cincel y martillo, nivel, flexómetro, lápiz, manguera corrugada naranja, chalupas, conectores de capuchón, cinta de aislar, yeso o pasta, lentes, cubrebocas y guantes.',
+    'Apaga la pastilla (breaker) del contacto ' + (X1 ? elecLabel(P, X1) : 'actual') + ' en el centro de carga. Mete el probador en el contacto: no debe prender. Si prende, apaga otra pastilla hasta que no prenda. No sigas si hay corriente.',
+    'Quita la placa y el contacto actual. Deja los cables de la pared adentro de la caja y sepáralos para que no se toquen.',
+    'Marca con lápiz las ranuras del dibujo. Mide desde la esquina izquierda (con ' + izq + ') a lo largo y desde el piso hacia arriba. Usa el nivel: las líneas acostadas deben quedar derechas y las paradas a plomo. Nunca en diagonal.',
+    'Marca también el hueco de cada caja nueva con la caja encima, y revisa las medidas otra vez antes de cortar.',
+    'Con lentes y cubrebocas, corta dos líneas por cada ranura, separadas el ancho de la tabla (3 cm para manguera de 1/2"), y 2.5 cm de hondo. Moja la línea y usa la guarda con aspiradora para no hacer polvo. Si pegas con fierro o concreto muy duro (castillo), para y avisa. Saca lo de en medio con cincel y martillo. Haz los huecos de las cajas.',
+    'Mete la manguera en cada ranura, de caja a caja, sin cortarla en medio. Deja 20 cm de sobra en cada caja. Fíjala con un poco de yeso cada 50 cm.',
+    'Lo que cruza de un lado al otro va por dentro de la ceja: cuando el bastidor de la ceja esté puesto y antes de forrarla, pasa la manguera por dentro y amárrala al canal con cinchos cada 50 cm. Nunca pases manguera por detrás de la zona del mármol, salvo el tramo corto que sale de la caja actual.',
+    'Pasa los cables con la guía. Usa estos colores: negro = fase, blanco = neutro, verde = tierra, rojo = retorno (lo que sale del apagador a las lámparas). Deja 20 cm de cable en cada caja.',
+    'En la caja del contacto actual: une negro con negros, blanco con blancos y verde con verdes, cada grupo con su capuchón bien apretado. Jala cada cable: no debe salirse. Atornilla la tapa ciega.',
+    'Contacto nuevo: negro al tornillo dorado, blanco al plateado y verde al tornillo verde.',
+    'Apagador: el negro (fase) a un tornillo y el rojo (retorno) al otro. Blanco y verde pasan derecho a los arbotantes.',
+    'Arbotantes: rojo y blanco al foco de cada uno, verde a su tornillo de tierra. Los arbotantes se colocan hasta el final, ya con el recubrimiento puesto. Por ahora deja los cables enrollados y tapados con cinta.',
+    'Prende la pastilla. Revisa con el probador que el contacto nuevo tenga corriente. Apaga la pastilla otra vez antes de seguir.',
+    'Toma fotos de todas las ranuras abiertas con el flexómetro puesto, antes de taparlas, y súbelas al panel.',
+    'Tapa las ranuras con yeso o pasta al ras de la pared. Deja secar antes de poner placa o lambrín.'];
+  h += '<p><b>Paso a paso (aunque nunca lo hayas hecho):</b></p><ol>' + P2.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>';
+  return h;
+}
+function decoHTML(P){ return decoWalls(P).map(function(i){ return '<div class="task"><h4>Muro decorativo M' + (i + 1) + '</h4>' + decoElevSVG(P, i) + decoPasos(P, i) + decoElecHTML(P, i) + '</div>'; }).join(''); }
+function moldHTML(P){
+  var M = P.mold || {}; if (!M.acc) return ''; var ml = M.ml || perim(P.pts);
+  var L = M.acc === 'retirar' ? ['Protege piso y muebles con plástico; la moldura de yeso se quita en tramos con espátula y cincel, sin golpear el techo.', 'Resana muro y techo donde estaba la moldura: pasta, lija y sellador hasta que no se note la marca.'] : ['Lija la moldura de yeso, quita polvo y aplica sellador.', 'Pinta la moldura con 2 manos (la moldura se queda en su lugar).'];
+  if (M.franja) L.push('Franja del techo junto a los muros (' + M.franja + ' m de ancho, ' + fmt(ml) + ' ml): primer y 2 manos de pintura blanca.');
+  return '<div class="task"><h4>Moldura de yeso del techo: ' + (M.acc === 'retirar' ? 'se retira' : 'se pinta') + ' (' + fmt(ml) + ' ml)</h4><ol>' + L.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ol></div>';
+}
+function antesDeLlegar(P){
+  var MT = materials(P).filter(function(r){ return r.g !== 'Proveedor externo'; }), V = (P.ops || []).filter(function(o){ return o.vano; });
+  var L = ['Lee este plan completo y ubica en el plano cada muro (M1, M2…) y lo que se hace en cada uno.',
+    'Revisa que el material de la lista esté completo (' + MT.length + ' renglones) y cárgalo un día antes; si falta algo, avisa hoy a CLC, no mañana.',
+    'Prepara la herramienta de cada sección (taladro, nivel láser, escalera, cortadora, plásticos y cinta para proteger).',
+    'Si hay instalación eléctrica: lleva manguera corrugada (poliducto naranja), cajas, cable de los calibres del plano y cinta de aislar.',
+    'Confirma con CLC la hora de llegada y quién abre la casa.'];
+  var SR = slopeRange(P); if (SR) L.push('Ojo: el techo no está parejo (de ' + fmt(SR.lo) + ' a ' + fmt(SR.hi) + ' m). Cada muro trae su alto en la tabla: corta con esa medida.');
+  if (V.length) L.push('Ojo: ' + V.map(opNombre).join(', ') + ' no tiene puerta. Del otro lado no se trabaja: protege el paso con plástico para no ensuciar.');
+  return '<div class="obra-sum"><b>Un día antes (desde que te llega el aviso):</b><ul>' + L.map(function(x){ return '<li>☐ ' + esc(x) + '</li>'; }).join('') + '</ul></div>';
 }
 /* ---------- el plan de obra, paso por paso: los MISMOS pasos del panel de obras (procesos.js, window.CLCProcesos) ---------- */
 /* La app no escribe pasos propios: orden, nombres, quién, horas y fotos los manda el panel. Debajo de cada sección van los anexos
@@ -7249,6 +7677,8 @@ function obraPlanHTML(P){
   var OS = obraSays(P), OP = obraPend(P);
   if (OS.length) h += '<div class="obra-sum"><b>Datos de la visita:</b><ul>' + OS.map(function(s){ return '<li>' + esc(s) + '</li>'; }).join('') + '</ul></div>';
   if (OP.length) h += '<div class="obra-sum"><b>Pendiente de confirmar en visita (revísalo al llegar, antes de taladrar):</b><ul>' + OP.map(function(s){ return '<li>☐ ' + esc(s) + '</li>'; }).join('') + '</ul></div>';
+  h += antesDeLlegar(P);
+  h += '<h4>La casa: qué muro es cuál y qué se hace</h4><p class="note">Párate en la entrada y ubica cada muro con su número. Los muros en dorado son los que se trabajan; los demás solo se protegen.</p>' + casaSVG(P) + murosTabla(P) + decoHTML(P) + moldHTML(P);
   var PL = C.PLANTILLAS.otro, n = 0;
   function seccion(nombre, resumen, pasos, rows, extra){
     n++; var x = '<div class="task"><h4>' + n + ' · ' + esc(nombre) + '</h4>' + (resumen ? '<p class="note">' + esc(resumen) + '</p>' : '');
@@ -7267,7 +7697,7 @@ function obraPlanHTML(P){
 }
 function elecRunsTable(P){
   var RR = elecRuns(P).runs; if (!RR.length) return '';
-  return '<p class="sub">Tramos: tubo y cables que lleva cada uno</p><table class="cut"><thead><tr><th>Tramo</th><th>Tubo</th><th>Cables</th><th>Largo</th></tr></thead><tbody>' + RR.map(function(r){
+  return '<p class="sub">Tramos: manguera corrugada (poliducto) y cables que lleva cada uno</p><p class="note">Cada trazo del plano es una manguera corrugada que corre por dentro del muro o del plafón, derecha y a escuadra (nunca en diagonal). Deja guía de alambre adentro.</p><table class="cut"><thead><tr><th>Tramo</th><th>Manguera</th><th>Cables</th><th>Largo</th></tr></thead><tbody>' + RR.map(function(r){
     return '<tr><td><b>' + r.id + '</b> ' + esc(r.de) + ' → ' + esc(r.a) + (r.nota ? '<div class="note" style="margin:2px 0 0">' + esc(r.nota) + '</div>' : '') + '</td><td>' + r.tubo + '</td><td>' + r.hilos.length + ': ' + esc(r.hilos.map(function(w){ return w.u + ' ' + w.c + ' cal. ' + w.cal; }).join(', ')) + '</td><td>' + fmt(r.largo, 1) + ' m</td></tr>'; }).join('') + '</tbody></table>';
 }
 
@@ -7326,7 +7756,7 @@ function renderDoc(){
   h += '<h3>Levantamiento</h3><table><thead><tr><th>Superficie</th><th class="l" style="text-align:left">Medida</th><th></th><th>m²</th></tr></thead><tbody>';
   h += '<tr><td>Piso</td><td class="l">' + fmt(q.area) + ' m²</td><td></td><td>' + fmt(q.area) + '</td></tr>';
   h += '<tr><td>Plafón</td><td class="l">' + fmt(q.area) + ' m²</td><td></td><td>' + fmt(q.area) + '</td></tr>';
-  q.walls.forEach(function(w){ h += '<tr><td>Muro ' + (w.i + 1) + '</td><td class="l">' + fmt(w.len) + ' × ' + fmt(S.H) + (w.open ? ' − vanos ' + fmt(w.open) : '') + '</td><td></td><td>' + fmt(w.net) + '</td></tr>'; });
+  q.walls.forEach(function(w){ h += '<tr><td>Muro ' + (w.i + 1) + '</td><td class="l">' + fmt(w.len) + ' × ' + wallHTxt(S, w.i) + (w.open ? ' − vanos ' + fmt(w.open) : '') + '</td><td></td><td>' + fmt(w.net) + '</td></tr>'; });
   var wallsNet = q.walls.reduce(function(s, w){ return s + w.net; }, 0);
   h += '<tr><td><b>Muros netos</b></td><td></td><td></td><td><b>' + fmt(wallsNet) + '</b></td></tr></tbody></table>';
   h += '<h3>Datos del espacio</h3><table><tbody><tr><td>Perímetro</td><td></td><td></td><td>' + fmt(q.perim) + ' ml</td></tr><tr><td>Altura</td><td></td><td></td><td>' + fmt(S.H) + ' m</td></tr><tr><td>Vanos (puertas y ventanas)</td><td></td><td></td><td>' + S.ops.length + ' · ' + fmt(q.opsArea) + ' m²</td></tr></tbody></table>';
@@ -7597,9 +8027,14 @@ function mstep(){ return UI.mstep || 0.01; }
 function stepRow(){ var s = mstep(); return '<div class="row gap12 stp"><span class="sub">Mover de</span><button class="btn sm' + (s < 0.05 ? ' p' : '') + '" data-act="mstep" data-v="0.01">1 cm</button><button class="btn sm' + (s >= 0.05 ? ' p' : '') + '" data-act="mstep" data-v="0.1">10 cm</button></div>'; }
 function arrows4(act){ return '<div class="arrows gap8"><span></span><button data-act="' + act + '" data-dx="0" data-dy="-1" aria-label="Arriba">↑</button><span></span><button data-act="' + act + '" data-dx="-1" data-dy="0" aria-label="Izquierda">←</button><button data-act="' + act + '" data-dx="0" data-dy="1" aria-label="Abajo">↓</button><button data-act="' + act + '" data-dx="1" data-dy="0" aria-label="Derecha">→</button></div>'; }
 /* puerta o ventana: medidas y moverla a lo largo del muro */
+var OP_DA = ['Baño', 'Recámara', 'Cocina', 'Entrada', 'Pasillo', 'Patio', 'Otro'];
 function opEditor(){
   var o = S.ops[UI.sel.n], e = edgeInfo(S.pts, o.wall);
-  return sec((o.type === 'ventana' ? 'Ventana' : 'Puerta') + '<small>muro ' + (o.wall + 1) + '</small>',
+  var pu = o.type !== 'ventana';
+  return sec((pu ? (o.vano ? 'Vano sin puerta' : 'Puerta') : 'Ventana') + '<small>muro ' + (o.wall + 1) + '</small>',
+    (pu ? chipRow('opvano', o.vano ? 1 : 0, [[0, 'Puerta con hoja'], [1, 'Vano sin puerta']]) +
+      (o.vano ? '<p class="note">Solo queda el marco: sin hoja, sin muro y sin escanear lo de atrás (por ejemplo, el paso a la cocina).</p>' : '') +
+      '<p class="sub gap8">¿A dónde da?</p>' + chipRow('opda', o.da || '', OP_DA.map(function(x){ return [x, x]; })) + '<div class="gap8"></div>' : '') +
     '<div class="row"><label class="f">Ancho (m)<input data-fld="op.w" type="number" step="0.01" inputmode="decimal" value="' + fmt(o.w) + '"></label><label class="f">Alto (m)<input data-fld="op.h" type="number" step="0.01" inputmode="decimal" value="' + fmt(o.h) + '"></label></div>' +
     '<div class="row gap8"><label class="f">Antepecho (m)<input data-fld="op.sill" type="number" step="0.01" inputmode="decimal" value="' + fmt(o.sill) + '"></label><label class="f">Centro desde el inicio (m)<input data-fld="op.pos" type="number" step="0.01" inputmode="decimal" value="' + fmt(o.pos) + '"></label></div>' +
     stepRow() + '<div class="row gap8 opmv"><button class="btn" data-act="opmove" data-dx="-1">← Izquierda</button><button class="btn" data-act="opmove" data-dx="1">Derecha →</button></div>' +
@@ -7611,6 +8046,32 @@ function opEditor(){
 function showDesign(){ if (T.meshG && meshModeNow() !== 'model'){ T.meshMode = 'model'; applyMeshMode(); } }
 /* colores de LED (botones con muestra) */
 function ledChips(act, cur){ return '<div class="chips gap8 ledc">' + LED_COLS.map(function(c){ return '<button class="' + (cur === c[0] ? 'on' : '') + '" data-act="' + act + '" data-v="' + c[0] + '"><i style="background:' + c[2] + '"></i>' + c[1] + '</button>'; }).join('') + '</div>'; }
+/* muro decorativo como en la cotización: franja central (mármol) y lambrín a los lados, medida desde el eje real del muro */
+function decoCard(i){
+  var d = decoOf(S, i), e = edgeInfo(S.pts, i), h = chipRow('decow', d ? d.cen : '', [['', 'No'], ['1.22', 'Centro 1.22 m'], ['2.44', 'Centro 2.44 m'], ['3.66', 'Centro 3.66 m']].filter(function(c){ return !c[0] || +c[0] <= e.len - 0.4; }));
+  if (d){ var side = (e.len - d.cen) / 2;
+    h += '<p class="note gap8">Centro ' + fmt(d.cen) + ' m de placa PVC tipo mármol y ' + fmt(side) + ' m de lambrín a cada lado. Se traza desde la mitad del muro (' + fmt(e.len / 2) + ' m de cada esquina). Para cambiar un acabado, toca ese tramo del muro.</p>';
+    h += '<div class="gap8"><b class="lbl">Ceja de tablaroca arriba</b>' + chipRow('decoceja', d.ceja ? 1 : 0, [[0, 'No'], [1, 'Sí (15 cm de alto × 12 de fondo)']]) + '</div>';
+    h += '<div class="gap8"><b class="lbl">Arbotantes (luz cálida arriba y abajo)</b>' + chipRow('decoarb', d.arb, [[0, 'Ninguno'], [2, '2, uno en cada lado']]) + '</div>';
+    h += '<div class="gap8"><b class="lbl">Contacto de este muro</b>' + chipRow('decocon', decoReub(S, i) ? 1 : 0, [[0, 'Se queda igual'], [1, 'Cancelar el actual y poner uno nuevo en el lambrín derecho']]) + '</div>' + (decoReub(S, i) ? '<p class="note gap8">El actual queda con tapa ciega bajo la placa (X1). Si no está a la mitad del muro, muévelo a su lugar real en Plafón → Apagadores y contactos.</p>' : '');
+  }
+  return sec('Muro decorativo', h);
+}
+/* moldura de yeso del techo: se retira o se pinta; franja perimetral del techo con primer y 2 manos */
+function moldCard(){
+  var M = S.mold || {}, h = chipRow('mold', M.acc || '', [['', 'No se toca'], ['retirar', 'Retirar y resanar'], ['pintar', 'Lijar, sellar y pintar']]);
+  if (M.acc) h += '<div class="gap8"><b class="lbl">Franja del techo junto a los muros</b>' + chipRow('moldfr', M.franja || 0, [[0, 'No'], [1, 'Sí, 1 m de ancho']]) + '</div><p class="note gap8">' + fmt(M.ml || perim(S.pts)) + ' ml de moldura (todo el perímetro).</p>';
+  return sec('Moldura de yeso', h);
+}
+/* techo más alto de un lado que del otro */
+function slopeCard(){
+  var r = slopeRange(S), n = S.pts.length, w = UI.slopeW != null && UI.slopeW < n ? UI.slopeW : 0, h = '';
+  if (r) h += '<p class="note gap8">Techo inclinado: de <b>' + fmt(r.lo) + '</b> a <b>' + fmt(r.hi) + ' m</b>. Cada muro y el material ya usan su alto real.</p><div class="row gap8"><button class="btn" data-act="slope0">Techo parejo</button></div>';
+  var L = []; for (var i = 0; i < n; i++) L.push([i, 'M' + (i + 1)]);
+  h += '<details class="more gap8"' + (r ? '' : '') + '><summary>' + (r ? 'Corregir la inclinación' : '¿El techo es más alto de un lado?') + '</summary><div><b class="lbl">Muro del lado más bajo</b>' + chipRow('slopew', w, L) +
+    '<div class="row"><label class="f">Alto en ese muro (m)<input id="slLo" type="number" step="0.01" inputmode="decimal" value="' + (r ? fmt(r.lo) : S.H) + '"></label><label class="f">Alto del lado contrario (m)<input id="slHi" type="number" step="0.01" inputmode="decimal" value="' + (r ? fmt(r.hi) : S.H) + '"></label></div><div class="row gap8"><button class="btn p" data-act="slopeok">Aplicar</button></div></div></details>';
+  return h;
+}
 function chipRow(act, cur, list){ return '<div class="chips gap8">' + list.map(function(c){ return '<button class="' + (String(cur) === String(c[0]) ? 'on' : '') + '" data-act="' + act + '" data-v="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>'; }
 /* LED, perfiles, cielo estrellado, bocinas y plafón parcial */
 function ceilExtrasCard(){
@@ -7766,7 +8227,7 @@ function renderSide(){
       else if (SF) h += '<p class="note" style="padding:0 18px">✓ El escaneo agarró todos los muros, el piso y el techo.</p>';
       h += '<p class="note" style="padding:0 18px">Etapa 1: revisa aquí la forma, medidas, puertas y ventanas. La lista para cerrar el levantamiento está en 3D.</p>'; }
     if (S.closed){
-      h += sec('Cuarto', '<div class="nums"><div><b>' + fmt(q.area) + '</b><span>m²</span></div><div><b>' + fmt(q.perim) + '</b><span>m perímetro</span></div><div><b>' + S.pts.length + '</b><span>muros</span></div></div><label class="f">Altura del plafón (m)<input data-fld="H" type="number" step="0.05" inputmode="decimal" value="' + S.H + '"></label><div class="row gap12">' + (S.hasMesh ? '<button class="btn p" data-act="replan">Rehacer planta con el escaneo</button>' : '') + '<button class="btn" data-act="redraw">Trazar otro cuarto</button></div>');
+      h += sec('Cuarto', '<div class="nums"><div><b>' + fmt(q.area) + '</b><span>m²</span></div><div><b>' + fmt(q.perim) + '</b><span>m perímetro</span></div><div><b>' + S.pts.length + '</b><span>muros</span></div></div><label class="f">Altura del plafón (m)<input data-fld="H" type="number" step="0.05" inputmode="decimal" value="' + S.H + '"></label>' + slopeCard() + '<div class="row gap12">' + (S.hasMesh ? '<button class="btn p" data-act="replan">Rehacer planta con el escaneo</button>' : '') + '<button class="btn" data-act="redraw">Trazar otro cuarto</button></div>');
     } else if (S.pts.length){
       h += sec('Dibujando', '<p class="note">' + S.pts.length + ' esquina' + (S.pts.length > 1 ? 's' : '') + ' marcada' + (S.pts.length > 1 ? 's' : '') + '.</p><div class="row gap12"><button class="btn" data-act="undopt">Quitar la última</button><button class="btn p" data-act="close"' + (S.pts.length >= 3 ? '' : ' disabled') + '>Cerrar cuarto</button></div>');
     } else h += sec('Planta', '<p class="note">Crea el cuarto con medidas o dibújalo esquina por esquina. Cuando esté cerrado podrás agregar puertas, ventanas y muebles.</p>');
@@ -7799,6 +8260,8 @@ function renderSide(){
         }
         if (s3.t === 'ceil') h += lampCard() + ceilExtrasCard() + elecCard();
         if (s3.t === 'wall') h += modCatalog(s3.i);
+        if (s3.t === 'wall') h += decoCard(s3.i);
+        if (s3.t === 'ceil') h += moldCard();
         if (s3.t === 'wall') h += sec('Perfiles LED en este muro', chipRow('wled', (S.wled || [])[s3.i] || '', [['', 'Ninguno'], ['v', 'Líneas verticales'], ['h', 'Línea arriba']]) + '<p class="note gap8">Van sobre cualquier acabado: lambrín, panel PVC, mármol o pintura. El color se elige en Plafón → LED.</p>');
         h += '<div class="row" style="padding:0 18px"><button class="btn" data-act="sel0">← Ver todos</button></div>';
       }
@@ -7812,7 +8275,7 @@ function renderSide(){
     : '<p class="note">Para crear enlaces se necesita, una sola vez, la llave de GitHub del visor de CLC.</p><div class="row gap8"><input id="tokIn" type="password" autocomplete="off" placeholder="Pega aquí la llave (github_pat_…)" style="flex:1;min-width:0;padding:10px;border:1px solid var(--galv);border-radius:9px;font-size:15px"><button class="btn p" data-act="toksave">Guardar</button></div>');
   h += sec('Entregables', '<div class="row"><button class="btn" data-act="share"' + (S.closed ? '' : ' disabled') + '>Archivo para el cliente</button></div><p class="note gap8">Un archivo que se abre en el navegador de una computadora. Para teléfonos usa el enlace.</p><div class="row gap12"><button class="btn" data-act="expsvg"' + (S.closed ? '' : ' disabled') + '>Descargar plano</button></div><div class="row gap8"><button class="btn" data-act="copysum"' + (S.closed ? '' : ' disabled') + '>Copiar resumen</button><button class="btn" data-act="expjson">Guardar proyecto</button></div><p class="note gap12">Estas cantidades son la base del presupuesto y del cálculo de material.</p>');
     h += sec('', '<details><summary>Abrir un proyecto guardado</summary><div><input type="file" id="impJson" accept=".json" style="width:100%;font-size:13px"></div></details>');
-    h += sec('', '<details><summary>Recuperar un cuarto desde su enlace</summary><div><p class="note">Pega un enlace para el cliente que ya hayas creado: se baja el cuarto completo con su escaneo y queda como cuarto nuevo en Mis espacios.</p><div class="row gap8"><input id="linkIn" type="url" autocomplete="off" placeholder="https://chessco10-gif.github.io/?v=…" style="flex:1;min-width:0;padding:10px;border:1px solid var(--galv);border-radius:9px;font-size:15px"><button class="btn p" data-act="linkimport">Recuperar</button></div></div></details>');
+    h += sec('', '<details><summary>Recuperar un cuarto desde su enlace</summary><div><p class="note">Pega un enlace para el cliente que ya hayas creado: se baja el cuarto completo con su escaneo y queda como cuarto nuevo en Mis espacios.</p><div class="row gap8"><input id="linkIn" type="url" autocomplete="off" placeholder="https://visor.clcconstructora.com/?v=…" style="flex:1;min-width:0;padding:10px;border:1px solid var(--galv);border-radius:9px;font-size:15px"><button class="btn p" data-act="linkimport">Recuperar</button></div></div></details>');
   }
   var keepText = $('aiText') ? $('aiText').value : '', hadFocus = document.activeElement && document.activeElement.id === 'aiText';
   // los desplegables abiertos (Ideas automáticas, etc.) siguen abiertos al tocar un botón, y no se pierde dónde iba
@@ -7939,6 +8402,21 @@ function carryPlan(O, P, toPlan){
   (O.walls || []).forEach(function(mat, i){ if (!mat || !O.pts[i]) return; var e = edgeInfo(O.pts, i), b = onNew({x: e.mx, y: e.my}, {x: e.ux, y: e.uy}); if (b && walls[b.i] == null) walls[b.i] = mat; });
   return {ops: ops, walls: walls, nuevas: nuevas};
 }
+/* malla SOBRE el escaneo rápido: la planta, puertas, ventanas y muebles se quedan del escaneo rápido (RoomPlan aguanta mejor un cuarto
+   lleno de muebles); la malla solo se acomoda encima para el 3D real, el antes y después y para medir la inclinación del techo */
+function meshOverlay(J, pos, idx, cls){
+  var info = meshInfo(pos, idx, cls); if (!info.fp){ toast('No se pudo leer la malla. La planta del escaneo rápido no cambió.'); return; }
+  var al = quickAlign(S.pts, info.fp); // acomoda la planta de la malla sobre la del escaneo rápido (giro de 90° y corrimiento)
+  if (al.score < 0.45){ toast('La malla no coincide con la planta (' + Math.round(al.score * 100) + '%). ¿Es el mismo cuarto? No se cambió nada.'); return; }
+  var meta = overlayMeta(info.fp.meta, al);
+  var SL = null; try { SL = meshSlope(pos, idx, cls, info); } catch (e) { SL = null; }
+  checkpoint(); if (SL){ var tmp = {pts: S.pts, H: S.H}; slopeToPlan(tmp, SL, meta); S.slope = tmp.slope; S.H = tmp.H; }
+  S.hasMesh = true; S.meshOver = 1; if (J.scanId) S.scanId = J.scanId; S.meshMeta = {th: meta.th, ox: meta.ox, oy: meta.oy, floorY: info.floorY, ceilY: info.ceilY};
+  if (T.ok){ T.meshJ = J; buildMeshClean(pos, idx, cls, {fp: {meta: S.meshMeta}, floorY: info.floorY, ceilY: info.ceilY}, J.frames); }
+  var sid = DB.cur; meshPut(sid, J).catch(function(){ S.hasMesh = false; dbSave(); toast('La malla no se pudo guardar en este equipo'); });
+  changed(); setTab('diseno');
+  toast('Malla puesta sobre el escaneo rápido (' + Math.round(al.score * 100) + '% igual). La planta no cambió' + (S.slope && slopeRange(S) ? '; techo inclinado de ' + slopeRange(S).lo.toFixed(2) + ' a ' + slopeRange(S).hi.toFixed(2) + ' m' : '') + '.');
+}
 function applyMeshJSON(J, opt){
   if (typeof J === 'string'){ try { J = JSON.parse(J); } catch (e) { toast('El escaneo no se puede leer'); return; } }
   if (!J || J.format !== 'clcmesh' || !J.pos || !J.idx || !J.cls){ toast('No es un escaneo de malla de CLC'); return; }
@@ -7948,17 +8426,22 @@ function applyMeshJSON(J, opt){
   if (resumed){ try { J = alignAndMerge(OLD, J); alignInfo = J.align; trust = J.trust; delete J.align; delete J.trust; } catch (e) { resumed = false; toast('No se pudo unir: ' + e.message); } }
   var keepWalls = resumed ? S.walls.slice() : null, oldPlan = resumed && S.meshMeta ? {pts: S.pts.slice(), ops: S.ops.slice(), walls: S.walls.slice(), meta: S.meshMeta} : null;
   var pos = new Float32Array(b64ToBuf(J.pos)), idx = new Uint32Array(b64ToBuf(J.idx)), cls = new Uint8Array(b64ToBuf(J.cls));
+  var mo = null; try { mo = localStorage.getItem('clcMeshOver'); localStorage.removeItem('clcMeshOver'); } catch (e) {}
+  if (!repl && !resumed && mo && mo.split('|')[0] === DB.cur && Date.now() - (+mo.split('|')[1] || 0) < 36e5 && S.closed && !S.hasMesh){ meshOverlay(J, pos, idx, cls); return; }
   var info = meshInfo(pos, idx, cls); if (!info.fp){ toast('No se pudo sacar la forma del cuarto de la malla'); return; }
+  /* techo más alto de un lado que del otro: se mide la inclinación y se analiza una copia "enderezada" de la malla */
+  var SL = null, posA = pos; try { SL = meshSlope(pos, idx, cls, info); } catch (e) { SL = null; }
+  if (SL){ posA = meshFlatten(pos, SL, info.floorY, info.ceilY - info.floorY); var infoA = meshInfo(posA, idx, cls); if (infoA.fp) info = infoA; else { SL = null; posA = pos; } }
   var m = info.fp.meta, c = Math.cos(-m.th), s = Math.sin(-m.th);
   function toPlan(x, z){ return {x: x * c - z * s - m.ox, y: x * s + z * c - m.oy}; }
   if (!resumed && !repl) startSpace('mesh'); else if (T.meshG) removeMeshLayer();
   var P = newProject(); P.pts = info.fp.map(function(p){ return {x: p.x, y: p.y}; }); P.closed = true; P.walls = P.pts.map(function(){ return null; });
-  P.H = Math.max(2.2, Math.min(5, Math.round(info.H * 100) / 100));
-  var notes = {ops: 0, furn: 0, skipped: 0}; placeOpenings(P, meshOpenings(pos, idx, cls, info.floorY), toPlan, info.floorY, notes); clampOps(P);
+  P.H = Math.max(2.2, Math.min(5, Math.round(info.H * 100) / 100)); if (SL) slopeToPlan(P, SL, m);
+  var notes = {ops: 0, furn: 0, skipped: 0}; placeOpenings(P, meshOpenings(posA, idx, cls, info.floorY), toPlan, info.floorY, notes); clampOps(P);
   // ventana y puerta encimadas en el mismo lugar: se deja la puerta
   P.ops = P.ops.filter(function(o){ return o.type !== 'ventana' || !P.ops.some(function(p){ return p.type === 'puerta' && p.wall === o.wall && Math.abs(p.pos - o.pos) < Math.min(p.w, o.w) * 0.5; }); });
-  var STR = []; try { STR = meshStructure(pos, idx, cls, info, P.pts); } catch (e) {}
-  var PART = {furn: [], ops: []}; try { PART = meshPartitions(pos, idx, cls, info, P.pts); } catch (e) {}
+  var STR = []; try { STR = meshStructure(posA, idx, cls, info, P.pts); } catch (e) {}
+  var PART = {furn: [], ops: []}; try { PART = meshPartitions(posA, idx, cls, info, P.pts); } catch (e) {}
   // un muro divisorio detectado puede parecer "columna" o "trabe": se quitan las que caen encima de un muro
   STR = STR.filter(function(q){ return !PART.furn.some(function(w){
     if (w.k === 'muro' && furnHit(w, q.x, q.y)) return true;
@@ -7977,20 +8460,22 @@ function applyMeshJSON(J, opt){
   STR = STR.filter(function(q){ return !P.ops.some(function(o){ if (o.type !== 'puerta' || o.vano) return false; var e = edgeInfo(P.pts, o.wall), dx = q.x - e.a.x, dy = q.y - e.a.y, t = dx * e.ux + dy * e.uy - o.pos, nn = Math.abs(-dx * e.uy + dy * e.ux);
     return Math.abs(t) <= o.w / 2 + 0.1 && nn <= o.w + 0.1; }); });
   // clósets y repisas fijas: sus divisiones no son muros divisorios ni columnas, y su tapa no es trabe
-  var CL = []; try { CL = meshClosets(pos, idx, cls, info, P.pts, P.ops); } catch (e) { CL = []; }
+  var CL = []; try { CL = meshClosets(posA, idx, cls, info, P.pts, P.ops); } catch (e) { CL = []; }
   STR = PART.furn.concat(STR).filter(function(q){ return !partOfCloset(CL, q); });
   var keepFurn = resumed || repl ? S.furn.filter(function(f){ return !f.auto || (!STRUCT[f.k] && !f.exist); }) : [];
   STR = STR.concat(CL);
-  checkpoint(); S.pts = P.pts; S.closed = true; S.walls = keepWalls && keepWalls.length === P.walls.length ? keepWalls : P.walls; S.H = P.H; S.ops = P.ops; S.furn = STR.concat(keepFurn); S.floor = S.floor || 'piso_madera'; if (J.scanId) S.scanId = J.scanId; S.surveyOk = false; S.stage = 'levantamiento'; S.chk = {}; mergeCejas(S);
+  checkpoint(); S.pts = P.pts; S.closed = true; S.walls = keepWalls && keepWalls.length === P.walls.length ? keepWalls : P.walls; S.H = P.H; if (P.slope) S.slope = P.slope; else delete S.slope; S.ops = P.ops; S.furn = STR.concat(keepFurn); keepFurn.forEach(function(f){ reseatMod(S, f); }); S.floor = S.floor || 'piso_madera'; if (J.scanId) S.scanId = J.scanId; S.surveyOk = false; S.stage = 'levantamiento'; S.chk = {}; mergeCejas(S);
+  /* "muro" pegado a un muro del cuarto: es el frente de un clóset o de repisas (se revisa ya unido con sus cejas) */
+  S.furn = S.furn.map(function(f){ return f.auto && f.k === 'muro' ? muroPegado(S, f) || f : f; });
   S.hasMesh = true; S.src = 'mesh'; S.meshMeta = {th: m.th, ox: m.ox, oy: m.oy, floorY: info.floorY, ceilY: info.ceilY};
-  try { S.scanRep = scanReport(pos, idx, cls, info.floorY, S.H, S.pts, S.ops, toPlan, (J.frames || []).length); } catch (e) { S.scanRep = null; }
+  try { S.scanRep = scanReport(posA, idx, cls, info.floorY, S.H, S.pts, S.ops, toPlan, (J.frames || []).length); } catch (e) { S.scanRep = null; }
   fitPlan(); setMode('edit'); changed();
   if (T.ok){ T.meshJ = J; buildMeshClean(pos, idx, cls, info, J.frames); }
   var sid = DB.cur; if (!repl) meshPut(sid, J).catch(function(){ S.hasMesh = false; dbSave(); toast('La malla no se pudo guardar en este equipo'); });
   setTab('diseno'); var nc = STR.filter(function(q){ return q.k === 'columna'; }).length, nt = STR.filter(function(q){ return q.k === 'trabe'; }).length, nm = STR.filter(function(q){ return q.k === 'muro'; }).length, nj = STR.filter(function(q){ return q.k === 'ceja'; }).length, ncl = CL.length;
   if (resumed) S.scans = (S.scans || 1) + 1; else if (!repl) S.scans = 1;
   function pl(n, a, b){ return n ? ', ' + n + ' ' + (n > 1 ? b : a) : ''; }
-  toast((repl ? 'Planta rehecha: ' : resumed ? 'Escaneo ' + S.scans + ' unido al anterior' + (alignInfo && !alignInfo.identity ? ' (acomodado solo)' : '') + ': ' : 'Malla cargada: ') + P.pts.length + ' esquinas, ' + notes.ops + ' vanos' + pl(nm, 'muro divisorio', 'muros divisorios') + pl(nj, 'ceja', 'cejas') + pl(ncl, 'clóset o repisa fija', 'clósets o repisas fijas') + pl(nc, 'columna', 'columnas') + pl(nt, 'trabe', 'trabes') + (resumed && !trust ? '. Ojo: no estoy seguro de cómo empalmó con el anterior; no se borró nada de lo anterior, revisa la planta.' : '')); if (!resumed && !repl) openNameSheet(true);
+  toast((repl ? 'Planta rehecha: ' : resumed ? 'Escaneo ' + S.scans + ' unido al anterior' + (alignInfo && !alignInfo.identity ? ' (acomodado solo)' : '') + ': ' : 'Malla cargada: ') + P.pts.length + ' esquinas, ' + notes.ops + ' vanos' + pl(nm, 'muro divisorio', 'muros divisorios') + pl(nj, 'ceja', 'cejas') + pl(ncl, 'clóset o repisa fija', 'clósets o repisas fijas') + pl(nc, 'columna', 'columnas') + pl(nt, 'trabe', 'trabes') + (SL && slopeRange(S) ? '. Techo inclinado: de ' + slopeRange(S).lo.toFixed(2) + ' a ' + slopeRange(S).hi.toFixed(2) + ' m' : '') + (resumed && !trust ? '. Ojo: no estoy seguro de cómo empalmó con el anterior; no se borró nada de lo anterior, revisa la planta.' : '')); if (!resumed && !repl) openNameSheet(true);
   try { if (window.innerWidth < 900) setSheet('half'); } catch (e) {}
 }
 /* La app nativa entrega el escaneo aquí. Primero se muestra "Armando tu cuarto…" y luego se procesa,
@@ -8028,7 +8513,7 @@ function applyScanJSON(J){
     toast('Escaneo rápido unido (' + Math.round(N.score * 100) + '% igual): ' + N.mejoradas + ' vanos corregidos, ' + N.nuevas + ' nuevos' + (N.fuera ? ', ' + N.fuera + ' no cuadraron' : '') + '. Revisa puertas y ventanas.');
     return;
   }
-  startSpace('scan'); checkpoint(); S.pts = R.pts; S.closed = true; S.walls = R.walls; S.H = R.H; S.ops = R.ops; S.furn = R.furn; S.floor = S.floor || 'piso_madera';
+  startSpace('scan'); checkpoint(); S.pts = R.pts; S.closed = true; S.walls = R.walls; S.H = R.H; if (R.slope) S.slope = R.slope; else delete S.slope; S.ops = R.ops; S.furn = R.furn; S.floor = S.floor || 'piso_madera';
   fitPlan(); setMode('edit'); changed(); setTab('planta');
   toast('Cuarto escaneado: ' + R.pts.length + ' esquinas, ' + R.notes.ops + ' vanos, ' + (R.notes.closets ? R.notes.closets + (R.notes.closets > 1 ? ' clósets o repisas fijas, ' : ' clóset o repisa fija, ') : '') + R.notes.furn + ' muebles'); openNameSheet(true);
 }
@@ -8183,6 +8668,18 @@ function onSideClick(e){
   else if (a === 'spkat'){ checkpoint(); S.designed = true; S.cs.spkAt = b.dataset.v; showDesign(); changed(); }
   else if (a === 'spk'){ checkpoint(); S.designed = true; S.cs.spk = parseInt(b.dataset.v, 10) || 0; changed(); }
   else if (a === 'partwall'){ if (S.cs.part){ checkpoint(); var nw = S.pts.length; S.cs.part.w = (S.cs.part.w + parseInt(b.dataset.v, 10) + nw) % nw; changed(); } }
+  else if (a === 'decow' || a === 'decoceja' || a === 'decoarb'){ if (UI.sel3 && UI.sel3.t === 'wall'){ checkpoint(); S.designed = true; var di = UI.sel3.i, d0 = decoOf(S, di) || {cen: 2.44, ceja: true, arb: 2};
+      if (a === 'decow' && !b.dataset.v){ decoWall(S, di, null); delete UI.sel3.key; }
+      else { if (a === 'decow') d0.cen = +b.dataset.v; if (a === 'decoceja') d0.ceja = b.dataset.v === '1'; if (a === 'decoarb') d0.arb = +b.dataset.v;
+        var cm0 = null, sm0 = S.walls[di]; var Ld = edgeInfo(S.pts, di).len; wallFaces(S).forEach(function(f){ if (f.kind === 'p' && f.i === di && f.split && f.t0 < Ld / 2 && f.t1 > Ld / 2 && (S.faceMat || {})[f.key]) cm0 = S.faceMat[f.key]; }); // se respeta el acabado del centro si ya lo cambiaron
+        decoWall(S, di, {cen: d0.cen, ceja: d0.ceja, arb: d0.arb, cenMat: cm0 || 'pvc_marmol', sideMat: decoOf(S, di) && sm0 ? sm0 : 'wpc_nogal'}); delete UI.sel3.key; }
+      changed(); } }
+  else if (a === 'decocon'){ if (UI.sel3 && UI.sel3.t === 'wall'){ checkpoint(); S.designed = true; decoContacto(S, UI.sel3.i, b.dataset.v === '1'); changed(); } }
+  else if (a === 'mold' || a === 'moldfr'){ checkpoint(); S.designed = true; var M0 = Object.assign({}, S.mold || {}); if (a === 'mold'){ if (b.dataset.v) M0.acc = b.dataset.v; else M0 = {}; } else M0.franja = +b.dataset.v; if (M0.acc) S.mold = M0; else delete S.mold; changed(); }
+  else if (a === 'slopew'){ UI.slopeW = +b.dataset.v; renderSide(); }
+  else if (a === 'slope0'){ checkpoint(); delete S.slope; changed(); toast('Techo parejo a ' + fmt(S.H) + ' m'); }
+  else if (a === 'slopeok'){ var lo2 = parseFloat(($('slLo') || {}).value), hi2 = parseFloat(($('slHi') || {}).value);
+    if (!(lo2 >= 2 && lo2 <= 5 && hi2 >= 2 && hi2 <= 5)) toast('Los altos van de 2 a 5 m'); else { checkpoint(); slopeFromWall(S, UI.slopeW || 0, lo2, hi2); changed(); toast(S.slope ? 'Techo inclinado de ' + fmt(Math.min(lo2, hi2)) + ' a ' + fmt(Math.max(lo2, hi2)) + ' m' : 'Techo parejo'); } }
   else if (a === 'wled'){ if (UI.sel3 && UI.sel3.t === 'wall'){ checkpoint(); S.designed = true; S.wled = (S.wled || []).slice(); while (S.wled.length < S.pts.length) S.wled.push(''); S.wled[UI.sel3.i] = b.dataset.v; changed(); } }
   else if (a === 'lampk'){ checkpoint(); S.designed = true; showDesign(); S.cs.temp = b.dataset.v; changed(); toast('Luz ' + ({frio: 'fría', neutro: 'neutra', calido: 'cálida', cct: 'de 3 tonos'})[b.dataset.v]); }
   else if (a === 'lampsel'){ UI.lampSel = b.dataset.v === '' ? null : parseInt(b.dataset.v, 10); rebuild3D(); renderSide(); }
@@ -8193,6 +8690,10 @@ function onSideClick(e){
   else if (a === 'close') closeRoom();
   else if (a === 'redraw'){ checkpoint(); S.pts = []; S.closed = false; S.ops = []; S.walls = []; S.furn = []; UI.sel = null; setMode('draw'); fitPlan(); changed(); }
   else if (a === 'addop'){ if (UI.sel && UI.sel.k === 'wall'){ var e2 = edgeInfo(S.pts, UI.sel.i); addOpening(UI.sel.i, e2.len / 2, b.dataset.type); } }
+  else if ((a === 'opvano' || a === 'opda') && UI.sel && UI.sel.k === 'op' && S.ops[UI.sel.n]){ checkpoint(); var ov = S.ops[UI.sel.n];
+    if (a === 'opvano'){ if (b.dataset.v === '1') ov.vano = 1; else delete ov.vano; }
+    else { if (ov.da === b.dataset.v) delete ov.da; else ov.da = b.dataset.v; if (ov.da === 'Cocina' && !ov.vano && !ov.qs) toast('Si el paso a la cocina no tiene puerta, toca «Vano sin puerta»'); }
+    changed(); }
   else if (a === 'delop'){ if (UI.sel && UI.sel.k === 'op'){ checkpoint(); S.ops.splice(UI.sel.n, 1); UI.sel = null; changed(); } }
   else if (a === 'expsvg'){ saveFile('plano-' + (S.name || 'clc').replace(/[^\w\-]+/g, '_') + '.svg', planSVG()); }
   else if (a === 'copysum'){ try { navigator.clipboard.writeText(summaryText()).then(function(){ toast('Resumen copiado'); }, function(){ toast('No se pudo copiar'); }); } catch (x) { toast('No se pudo copiar'); } }
@@ -8205,10 +8706,10 @@ function onSideClick(e){
   else if (a === 'mic') toggleMic(b);
   else if (a === 'scanroom'){
     var sc = UI.scan, L2 = Math.round(Math.max(sc.x, sc.z) * 100) / 100, W2 = Math.round(Math.min(sc.x, sc.z) * 100) / 100, H2 = Math.round(sc.y * 100) / 100;
-    checkpoint(); S.pts = rectPts(L2, W2); S.walls = S.pts.map(function(){ return null; }); S.closed = true; S.H = Math.max(2.2, Math.min(5, H2)); S.ops = []; S.furn = []; fitPlan(); setMode('edit'); changed(); toast('Cuarto creado con las medidas del escaneo');
+    checkpoint(); S.pts = rectPts(L2, W2); S.walls = S.pts.map(function(){ return null; }); S.closed = true; delete S.slope; S.H = Math.max(2.2, Math.min(5, H2)); S.ops = []; S.furn = []; fitPlan(); setMode('edit'); changed(); toast('Cuarto creado con las medidas del escaneo');
   }
   else if (a === 'scanfp'){
-    var fp = UI.scan && UI.scan.fp; if (fp){ checkpoint(); S.pts = fp.map(function(p){ return {x: p.x, y: p.y}; }); S.walls = S.pts.map(function(){ return null; }); S.closed = true; S.H = Math.max(2.2, Math.min(5, Math.round(UI.scan.y * 100) / 100)); S.ops = []; S.furn = []; fitPlan(); setMode('edit'); changed(); toast('Forma del cuarto tomada del escaneo'); }
+    var fp = UI.scan && UI.scan.fp; if (fp){ checkpoint(); S.pts = fp.map(function(p){ return {x: p.x, y: p.y}; }); S.walls = S.pts.map(function(){ return null; }); S.closed = true; delete S.slope; S.H = Math.max(2.2, Math.min(5, Math.round(UI.scan.y * 100) / 100)); S.ops = []; S.furn = []; fitPlan(); setMode('edit'); changed(); toast('Forma del cuarto tomada del escaneo'); }
   }
   else if (a === 'png'){ capturePNG(); }
   else if (a === 'share'){ shareClient(); }
@@ -8255,7 +8756,7 @@ function onSideInput(e){
   if (f === 'zcut'){ var zc = parseFloat(t.value), ci = +t.dataset.i; if (S.zones && zc === zc){ var zl = zoneList(S)[ci]; if (zl){ var nv = zl.a + zc; var nx = zoneList(S)[ci + 1]; if (zc > 0.3 && (!nx || nv < nx.b - 0.3)){ checkpoint(); var cs2 = S.zones.cuts.slice().sort(function(a, c){ return a - c; }); cs2[ci] = Math.round(nv * 100) / 100; S.zones.cuts = cs2; changed(); } else toast('Esa medida no cabe'); } } return; }
   var v = t.type === 'checkbox' ? t.checked : parseFloat(t.value);
   if (t.type !== 'checkbox' && !(v === v)) return;
-  if (f === 'H'){ if (v >= 2.2 && v <= 5){ checkpoint(); S.H = v; changed(); } else toast('La altura va de 2.2 a 5 m'); }
+  if (f === 'H'){ if (v >= 2.2 && v <= 5){ checkpoint(); if (S.slope) S.slope = Object.assign({}, S.slope, {a: S.slope.a + v - S.H}); S.H = v; changed(); } else toast('La altura va de 2.2 a 5 m'); }
   else if (f === 'fw' || f === 'fd' || f === 'fh'){ if (UI.sel && UI.sel.k === 'furn' && S.furn[UI.sel.n]){ if (v >= 0.03 && v <= 12){ checkpoint(); var fz = S.furn[UI.sel.n], ow = fz.w; fz[f === 'fw' ? 'w' : f === 'fd' ? 'd' : 'h'] = Math.round(v * 100) / 100; if (fz.k === 'mod' && f === 'fw' && fz.mods && ow){ if (!fz.custom) fz.mods = modGen(fz); else { var kw = fz.w / ow; fz.mods.forEach(function(m){ m.w = Math.round(m.w * kw * 1000) / 1000; }); } }
         if (fz.k === 'muro' && f === 'fd') delete fz.canal; // grueso a mano: ya no corresponde a un canal fijo
         if (fz.k === 'mod' && f === 'fh' && fz.h > S.H){ fz.h = S.H; toast('No puede pasar del techo: ' + fmt(S.H) + ' m'); }
